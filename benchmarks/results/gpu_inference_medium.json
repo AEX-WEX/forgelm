@@ -1,0 +1,65 @@
+{
+  "created_at": "2026-12-22T15:22:35.560002+00:00",
+  "config_path": "configs\\bench_inference_medium.yaml",
+  "params": 78662400,
+  "model_config": {
+    "vocab_size": 4096,
+    "d_model": 768,
+    "n_layers": 12,
+    "n_heads": 12,
+    "n_kv_heads": 4,
+    "d_ff": 2048,
+    "max_seq_len": 1024,
+    "rope_theta": 10000.0,
+    "norm_eps": 1e-05,
+    "dropout": 0.0,
+    "tie_embeddings": true,
+    "init_std": 0.02,
+    "use_gradient_checkpointing": false
+  },
+  "torch": "2.16.0+cu132",
+  "cuda": "13.2",
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "device": {
+    "type": "cuda",
+    "name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "capability": "8.6",
+    "count": 1
+  },
+  "train": [],
+  "inference": [
+    {
+      "batch_size": 1,
+      "prompt_len": 256,
+      "max_new_tokens": 256,
+      "with_kv_cache": {
+        "seconds_median": 17.7113,
+        "generated_tokens_per_sec": 14.5,
+        "total_tokens_per_sec": 28.9
+      },
+      "without_kv_cache": {
+        "seconds_median": 26.5362,
+        "generated_tokens_per_sec": 9.6,
+        "total_tokens_per_sec": 19.3
+      },
+      "speedup": 1.5
+    },
+    {
+      "batch_size": 2,
+      "prompt_len": 256,
+      "max_new_tokens": 256,
+      "with_kv_cache": {
+        "seconds_median": 17.7699,
+        "generated_tokens_per_sec": 28.8,
+        "total_tokens_per_sec": 57.6
+      },
+      "without_kv_cache": {
+        "seconds_median": 51.0725,
+        "generated_tokens_per_sec": 10.0,
+        "total_tokens_per_sec": 20.0
+      },
+      "speedup": 2.87
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "created_at": "2026-12-22T08:17:24.560598+00:00",
+  "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+  "dataset": "databricks/databricks-dolly-15k",
+  "adapter": "runs/sft_smollm2_lora/best_adapter",
+  "eval_examples": 32,
+  "eval_protocol": "8 batches x batch_size 4, fp32, response-only cross-entropy",
+  "base_eval_loss": 2.2619,
+  "base_eval_perplexity": 9.602,
+  "adapted_eval_loss": 2.0847,
+  "adapted_eval_perplexity": 8.042,
+  "delta_loss": -0.1773,
+  "device": "cuda",
+  "gpu": "NVIDIA GeForce RTX 3050 Laptop GPU",
+  "trainer_reported_best_eval_loss": 2.086238443851471
+}
