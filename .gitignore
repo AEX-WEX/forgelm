@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+/build/
+/dist/
+.venv/
+.uv-cache/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Local artifacts (datasets, checkpoints, runs, plots) — rooted so src/forgelm/data is tracked
+/data/
+/runs/
+/wandb/
+/outputs/
+*.bin
+*.pt
+*.safetensors
+!tests/fixtures/**
+
+# Env / IDE
+.env
+.env.*
+.vscode/
+.idea/
+.DS_Store

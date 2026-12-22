@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.ipynb text eol=lf
+*.png binary
+*.jpg binary
+*.pt binary
+*.bin binary
