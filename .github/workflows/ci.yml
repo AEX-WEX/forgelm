@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install CPU PyTorch
+        run: pip install --index-url https://download.pytorch.org/whl/cpu torch
+
+      - name: Install ForgeLM (dev + serve extras)
+        run: pip install -e ".[dev,serve]"
+
+      - name: Lint
+        run: |
+          ruff check src tests benchmarks
+          ruff format --check src tests benchmarks
+
+      - name: Type-check
+        run: mypy
+
+      - name: Tests (includes multi-process gloo tests)
+        run: pytest -q
+        env:
+          USE_HUB_KERNELS: "NO"

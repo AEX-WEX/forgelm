@@ -1,0 +1,17 @@
+.git
+.github
+.venv
+.uv-cache
+.mypy_cache
+.ruff_cache
+.pytest_cache
+__pycache__
+*.py[cod]
+*.egg-info
+data
+runs
+notebooks
+docs
+*.pt
+*.bin
+*.safetensors
