@@ -1,0 +1,238 @@
+# ForgeLM
+
+**A production-grade distributed LLM training stack in pure PyTorch** — Megatron-style tensor, pipeline and data parallelism written from scratch, plus from-scratch pretraining, LoRA fine-tuning, held-out evaluation and an OpenAI-compatible inference server.
+
+ForgeLM is a learning + portfolio project for Senior LLM Engineer roles: every parallelism mechanism is implemented and unit-tested against a single-process reference rather than hidden behind a framework, and then compared against NVIDIA's Megatron-Core on the same GPT shape.
+
+```
+                      ┌────────────────────────────────────────────────────────────┐
+                      │                     forgelm-train                         │
+                      │  pydantic config → token shards → GPTModel → Trainer      │
+                      └───────┬──────────────────┬──────────────────┬────────────┘
+                              │                  │                  │
+              ┌───────────────▼──────┐  ┌────────▼────────┐  ┌──────▼──────────────┐
+              │  Tensor parallel     │  │ Pipeline parallel│  │ Data parallel       │
+              │  Column/RowParallel  │  │ GPipe | 1F1B     │  │ DDP | FSDP2         │
+              │  VocabParallelEmbed  │  │ async isend/irecv│  │ (or manual all-     │
+              │  fwd all-reduce,     │  │ loss broadcast,  │  │  reduce when PP>1)  │
+              │  bwd all-reduce      │  │ static fp16 loss │  │                     │
+              │                      │  │ scaling          │  │                     │
+              └──────────┬───────────┘  └────────┬─────────┘  └──────┬──────────────┘
+                         └─────────────── rank = dp·(pp·tp) + pp·tp + tp ─────────────┘
+                              │
+                consolidated model.pt (TP/PP gathered) or DCP shards (FSDP2)
+                              │
+        ┌─────────────────────┼───────────────────────┬──────────────────────┐
+        ▼                     ▼                       ▼                      ▼
+  forgelm-generate      forgelm-serve           forgelm-sft            benchmarks/
+  KV-cached decoding    FastAPI /v1/completions  LoRA SFT + eval        GPU sweep, CPU DDP
+  (CLI)                 SSE streaming, /metrics  (transformers + peft)  scaling, Kaggle 2×T4
+```
+
+## What is implemented
+
+| Area | What is in the repo |
+|---|---|
+| **GPT model** (`forgelm/models`) | Pre-norm decoder-only transformer: RMSNorm, RoPE (split-half), SwiGLU MLP, grouped-query attention (GQA), tied or untied embeddings, KV cache, gradient checkpointing, `ignore_index` loss masking. |
+| **Tensor parallelism** (`parallel/layers.py`) | `ColumnParallelLinear`, `RowParallelLinear`, `VocabParallelEmbedding` (vocab padded to a multiple of `tp_size` and trimmed on export), copy/reduce autograd regions that keep forward all-reduce out of the graph and all-reduce in backward. |
+| **Pipeline parallelism** (`parallel/pipeline.py`) | `GPipeSchedule` and `OneForwardOneBackwardSchedule` (1F1B) with explicit backward, asynchronous `dist.isend`/`irecv` between stages, per-microbatch gradient accumulation, loss broadcast from the last stage to the whole pipeline group and static loss scaling for fp16. |
+| **Data parallelism** (`parallel/data_parallel.py`) | PyTorch DDP with gradient accumulation via `no_sync`, FSDP2 (`fully_shard`) with mixed precision / CPU offload options, DTensor-aware gradient norm clipping, and manual gradient all-reduce when pipeline parallelism is active. |
+| **Checkpointing** (`training/checkpoint.py`) | Consolidated `model.pt` gathered from TP/PP shards (with per-parameter shard specs), per-rank optimizer shards, resume with model+optimizer+RNG state and config fingerprint validation, DCP for FSDP2, and a standalone inference export (`config.json`, `model.pt`, `tokenizer.json`). |
+| **Data** (`data/`) | Byte-level BPE tokenizer trained from scratch, memory-mapped `uint16`/`uint32` token shards, deterministic sampling and validation indices that are disjoint across DP ranks. |
+| **SFT** (`sft/train_sft.py`) | Explicit LoRA fine-tuning loop (transformers + peft): response-only loss masking, gradient accumulation, cosine LR with warm-up, bf16/fp16/fp32 auto precision, best-adapter selection on a held-out split, before/after generations, adapter + merged fp32 export. |
+| **Inference & serving** (`inference/`, `serve/`) | KV-cached sampling (temperature, top-k, top-p, seed), SSE streaming, FastAPI server with `/v1/completions`, `/v1/models`, `/healthz`, Prometheus-style `/metrics`, optional bearer auth and request validation. |
+| **Engineering** | 47 tests (config, tokenizer, model, resume, inference/server, and **multi-process gloo tests** for TP, PP, DDP and FSDP2 parity), `ruff`, `mypy` clean, pre-commit, CI workflow, Dockerfile. |
+
+## Measured results (local machine)
+
+Everything in this section was **actually run** on the development laptop: Intel Core i7-12700H (14 cores / 20 threads, 16 GB RAM), NVIDIA RTX 3050 Laptop GPU (4 GB, sm_86), Windows 11, PyTorch 2.16.0+cu132, Python 3.11.9. Numbers are copied from the JSON/Markdown files in `benchmarks/results/` and `runs/`.
+
+### 1. From-scratch pretraining on the GPU (`runs/tiny_gpu`)
+
+`forgelm-train --config configs/tiny_gpu.yaml` — 11.0M-parameter GPT (6 layers, d_model 384, 6 query / 2 KV heads, SwiGLU 1024, tied embeddings, vocab 4096), trained from random init on TinyStories.
+
+| Metric | Value |
+|---|---|
+| Steps / tokens | 6,000 steps × 16 × 256 = **24.58M tokens** |
+| Wall time | **451.3 s** (0.79 GB peak GPU memory, bf16) |
+| Throughput | ~54.5k tokens/s average (~68–80 ms/step) |
+| Best validation loss | **1.8421** (perplexity 6.31); final eval 1.8532 (ppl 6.38) |
+| Samples | Coherent short stories (`runs/tiny_gpu/samples.txt`), e.g. *"Once upon a time, there was a little girl named Lily. She loved to play outside…"* |
+
+### 2. LoRA fine-tuning + held-out evaluation (`runs/sft_smollm2_lora`, `benchmarks/results/sft_eval.*`)
+
+`forgelm-sft --config configs/sft_smollm2_lora.yaml` — SmolLM2-135M-Instruct on Dolly-15k (chat template, response-only loss).
+
+| Metric | Value |
+|---|---|
+| Trainable parameters | 4,884,480 / 139,399,488 (**3.50%**, LoRA r=16, α=32 on all attention + MLP projections) |
+| Training | 200 steps, effective batch 16 (4 × 4 accum), seq 512, 238,377 supervised tokens, **709.9 s**, bf16, 3.54 GB peak |
+| Trainer best eval loss (bf16) | **2.0862** (ppl 8.05) |
+| Held-out re-evaluation (32 examples, fp32) | base **2.2619** (ppl 9.60) → adapter **2.0847** (ppl 8.04), **Δ −0.1773** |
+
+### 3. Multi-process CPU scaling with real `torchrun` workers (`benchmarks/results/cpu_ddp_scaling.*`)
+
+`benchmarks/bench_cpu_scaling.py` — 1.77M-param GPT, fp32, global batch 16 × seq 128 = 2048 tokens/step, gloo, 12 timed steps after 2 warm-up steps. `OMP_NUM_THREADS` is split across ranks and gradient accumulation shrinks 4 → 2 → 1 so every world size processes the same global batch.
+
+| World size | Threads/rank | Grad-accum | Step ms (median) | Tokens/s | Speedup | Scaling efficiency |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 14 | 4 | 1,162.7 | 1,761 | 1.00× | 100.0% |
+| 2 | 7 | 2 | 887.7 | 2,307 | 1.31× | 65.5% |
+| 4 | 3 | 1 | 232.3 | 8,817 | 5.01× | 125.1% |
+
+Why super-linear? At world=1 the tiny model spends most of its step in Python/optimizer overhead and inefficient 14-thread intra-op parallelism on small matrices; four ranks processing one microbatch each with 3 threads are far more efficient. This is a **plumbing + relative throughput** check for real multi-process DDP, not a GPU scaling claim (see the honesty notes).
+
+### 4. Multi-rank correctness on `gloo` (local, CPU)
+
+| Layout | Evidence |
+|---|---|
+| DDP=2, FSDP2=2 | `tests/test_distributed.py::test_ddp_and_fsdp2_match_end_to_end`; smoke runs in `runs/smoke_ddp2`, `runs/smoke_fsdp2` |
+| TP=2 | `test_tensor_parallel_matches_single_process` — the same weights loaded into TP=2 match single-process logits, loss and every parameter gradient (atol 2e-5); smoke in `runs/smoke_tp2` |
+| PP=2 (GPipe and 1F1B) | `test_pipeline_parallel_matches_single_process` — identical loss in both schedules; smokes in `runs/smoke_pp2` |
+| PP=2 × DP=2 | smoke in `runs/smoke_pp2dp2` |
+| TP=2 × PP=2 | smoke in `runs/smoke_tp2pp2` |
+| **TP=2 × PP=2 × DP=2 (8 processes)** | `runs/smoke_3d_tp2_pp2_dp2` — 3 steps, train loss 6.9407 → 6.8595, eval 6.7646, all 8 ranks in one job |
+
+### 5. Single-GPU benchmark sweep (`benchmarks/results/gpu_single_device.*`)
+
+`benchmarks/bench_gpu.py --config configs/tiny_gpu.yaml` — 11.0M-param GPT, seq 256, median of 30 timed iterations after 10 warm-up iterations (fwd + bwd + AdamW step). Peak memory is `torch.cuda.max_memory_allocated()`.
+
+| dtype | micro-batch | step ms | tokens/s | TFLOP/s (est, `6·N·T`) | peak GB |
+|---|---:|---:|---:|---:|---:|
+| fp32 | 32 | 239.1 | 34,266 | 2.27 | 1.84 |
+| fp32 | 64 | 679.8 | 24,102 | 1.59 | 3.55 |
+| bf16 | 32 | 119.5 | 68,545 | 4.53 | 1.41 |
+| bf16 | 64 | 213.1 | 76,872 | 5.08 | 2.67 |
+| fp16 | 32 | 126.3 | 64,858 | 4.29 | 1.41 |
+| fp16 | 64 | 221.7 | 73,904 | 4.88 | 2.67 |
+
+The full 18-row table is in `benchmarks/results/gpu_single_device.md`. **Caveat (read this before quoting):** this laptop's GPU power limit is controlled by vendor software and flipped between 60 W / P0 (~1935 MHz) and 25 W / P3–P5 (~435–1500 MHz) during the session, changing step times by ~3–4×. The table above uses the rows measured in the 60 W state and recorded in the saved JSON; small-batch bf16/fp16 rows in that JSON (batches 1–8) were caught during clock transitions and are visibly distorted (a second run measured 41.9 ms for bf16 batch 1 vs 122.4 ms in the saved table). The script now records the `nvidia-smi` power state in every JSON.
+
+### 6. KV cache: when it helps and when it does not (`benchmarks/results/gpu_inference_medium.*`, `gpu_single_device.*`)
+
+Greedy decoding, prompt 256 + 256 new tokens, 78.7M-param GPT (`configs/bench_inference_medium.yaml`, 1024 context, fp32), measured while the GPU was power-capped at 25 W (same state for both arms, so the ratio is meaningful and the absolute tok/s is pessimistic):
+
+| batch | with KV cache | without cache | speedup |
+|---:|---:|---:|---:|
+| 1 | 17.71 s (14.5 gen tok/s) | 26.54 s (9.6 gen tok/s) | **1.50×** |
+| 2 | 17.77 s (28.8 gen tok/s) | 51.07 s (10.0 gen tok/s) | **2.87×** |
+
+For the tiny 11M model at prompt 32 + 128 new tokens the cache is neutral (0.90–1.03×): per-token generation is launch-latency bound, and the cached path's GQA `repeat_interleave` + cache writes cost as much as recomputing a 32-token prefix. That negative result is kept in the results file — the cache is an algorithmic win that only shows up once the recomputed prefix is large relative to launch overhead.
+
+### 7. Tests and static checks
+
+- `pytest`: **47 passed**, 0 warnings (includes multi-process gloo tests for TP/PP/DDP/FSDP2 parity and resume determinism), ~45–90 s on this laptop.
+- `ruff check src tests benchmarks`, `ruff format --check`, `mypy` (27 source files): clean.
+
+## Not yet measured locally — pending on Kaggle 2× T4
+
+The laptop has **one** 4 GB GPU and Windows PyTorch has **no NCCL** (`torch.distributed.is_nccl_available() == False`), so real multi-GPU runs cannot be produced here. Two ready-to-run notebooks close that gap:
+
+| Notebook | What it measures | Status |
+|---|---|---|
+| `notebooks/kaggle/01_2xt4_parallel_benchmark.ipynb` | Same 12.9M GPT under `single`, `ddp2`, `fsdp2`, `tp2`, `pp2`, `pp2_gpipe` (throughput) and `tp2pp2`, `tp2pp2dp2` (oversubscribed functional checks) over **NCCL** | **Not run yet** — run it and commit `benchmarks/results/kaggle_parallel.json/.md` |
+| `notebooks/kaggle/02_megatron_core_comparison.ipynb` | NVIDIA **Megatron-Core 0.21.0** (`GPTModel`, `get_gpt_layer_local_spec`, `initialize_model_parallel`) on the identical GPT shape: world=1, DDP=2, TP=2, PP=2, compared row-by-row with ForgeLM | **Not run yet** — needs Linux + CUDA + Triton |
+
+No Kaggle numbers are pre-filled anywhere in this repo. See [`docs/KAGGLE.md`](docs/KAGGLE.md) for the exact runbook, and [`benchmarks/bench_megatron_core.py`](benchmarks/bench_megatron_core.py) for the Megatron-Core script (written against the 0.21.0 source, not executed on Windows).
+
+## Quickstart
+
+```bash
+# 1) Install (Python 3.11; CPU or CUDA PyTorch)
+python -m venv .venv && . .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -e ".[dev,serve]"
+pip install -e ".[sft]"                               # optional: LoRA SFT stack
+
+# 2) Prepare data (trains a BPE tokenizer and writes memory-mapped token shards)
+forgelm-prepare --dataset tinystories   --out-dir data/tinystories --vocab-size 4096 --num-train-docs 20000
+forgelm-prepare --dataset tinyshakespeare --out-dir data/shakespeare --vocab-size 1024
+
+# 3) Train from scratch (single GPU; bf16 on Ampere+, fp16 on T4)
+forgelm-train --config configs/tiny_gpu.yaml
+forgelm-train --config configs/tiny_gpu.yaml --set train.max_steps=20 --set train.output_dir=runs/tiny_smoke
+
+# 4) Multi-process runs with torchrun (rank layout is derived from world size + tp/pp)
+torchrun --standalone --nproc_per_node=4 -m forgelm.train --config configs/tiny_cpu_ddp.yaml \
+  --set parallel.data_parallel_backend=ddp
+torchrun --standalone --nproc_per_node=4 -m forgelm.train --config configs/tiny_cpu_ddp.yaml \
+  --set parallel.tensor_parallel_size=2 --set parallel.pipeline_parallel_size=2 \
+  --set model.tie_embeddings=false --set train.max_steps=4
+torchrun --standalone --nproc_per_node=2 -m forgelm.train --config configs/tiny_cpu_ddp.yaml \
+  --set parallel.data_parallel_backend=fsdp2
+
+# 5) Generate from the exported model
+forgelm-generate --model-dir runs/tiny_gpu/model --prompt "Once upon a time" --max-new-tokens 120 --temperature 0.8 --top-k 50 --top-p 0.95 --seed 42
+
+# 6) Serve it (OpenAI-style completions, SSE streaming, /metrics)
+forgelm-serve --model runs/tiny_gpu/model --device cpu --port 8000
+curl -s localhost:8000/v1/completions -H 'Content-Type: application/json' \
+  -d '{"prompt":"Once upon a time","max_new_tokens":64,"temperature":0.8,"top_p":0.95}'
+
+# 7) LoRA fine-tune + held-out eval (needs the sft extra; Linux/CUDA recommended, CPU works)
+forgelm-sft --config configs/sft_smollm2_lora.yaml
+python benchmarks/eval_sft.py --config configs/sft_smollm2_lora.yaml --adapter runs/sft_smollm2_lora/best_adapter
+```
+
+Reproduce the benchmarks:
+
+```bash
+pytest -q
+python benchmarks/bench_gpu.py --config configs/tiny_gpu.yaml
+python benchmarks/bench_gpu.py --config configs/bench_inference_medium.yaml --skip-train \
+  --prompt-len 256 --max-new-tokens 256 --infer-batch-sizes 1,2 \
+  --out benchmarks/results/gpu_inference_medium.json --md benchmarks/results/gpu_inference_medium.md
+python benchmarks/bench_cpu_scaling.py --world-sizes 1,2,4 --steps 12
+```
+
+> Windows notes: set `CUDA_VISIBLE_DEVICES=''` for CPU-only `torchrun` jobs; redirect `torchrun` stdout/stderr to files; `$env:USE_HUB_KERNELS='NO'` avoids transformers 5.x downloading Triton/Hub kernels on Windows (the SFT scripts already set it).
+
+## Repository layout
+
+```
+forgelm/
+├── src/forgelm/
+│   ├── config.py            pydantic v2 configs, cross-field validation, overrides, fingerprints
+│   ├── train.py             forgelm-train CLI (--config, --set dotted.key=value)
+│   ├── data/                ByteBPETokenizer, PackedTokenDataset, forgelm-prepare
+│   ├── models/              layers.py (RMSNorm, RoPE, SwiGLU, GQA, KV cache), transformer.py
+│   ├── parallel/            mappings.py (rank grid + groups), layers.py (TP), pipeline.py (GPipe/1F1B),
+│   │                        data_parallel.py (DDP, FSDP2, grad clip), distributed.py (init/destroy)
+│   ├── training/            trainer.py (loop, eval, resume, export), checkpoint.py, metrics.py
+│   ├── inference/           generate.py (KV-cache sampling, streaming, forgelm-generate)
+│   ├── serve/               app.py (FastAPI server, forgelm-serve)
+│   └── sft/                 train_sft.py (explicit LoRA SFT loop, forgelm-sft)
+├── benchmarks/              bench_gpu.py, bench_cpu_scaling.py, kaggle_parallel_bench.py,
+│   │                        bench_megatron_core.py, eval_sft.py
+│   └── results/             saved JSON + Markdown for every local benchmark
+├── configs/                 tiny_gpu, tiny_cpu_ddp, bench_inference_medium, sft_smollm2_lora, kaggle/bench_base
+├── notebooks/kaggle/        01_2xt4_parallel_benchmark.ipynb, 02_megatron_core_comparison.ipynb
+├── tests/                   47 tests incl. multi-process gloo parity tests
+├── docs/                    ARCHITECTURE, PARALLELISM, BENCHMARKS, KAGGLE, INTERVIEW_GUIDE, RESUME
+├── Dockerfile, .github/workflows/ci.yml, .pre-commit-config.yaml, LICENSE (MIT)
+```
+
+`data/` and `runs/` (datasets, checkpoints, run logs, exported models) are git-ignored local artefacts. The committed evidence is `benchmarks/results/*.json` + `*.md`; the paths into `runs/` referenced in the docs point to the original local run directories and are recreated by re-running the commands above.
+
+## Documentation
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — module-by-module design, data flow, config system, checkpoint formats, trainer, serving.
+- [`docs/PARALLELISM.md`](docs/PARALLELISM.md) — the deep dive: rank layout, TP layer math, GPipe vs 1F1B schedule, manual pipeline-DP, FSDP2 constraints, how the parity tests prove correctness, and how this maps to Megatron-LM / Megatron-Core / DeepSpeed / FSDP.
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — methodology, raw tables, caveats, and what is still pending on Kaggle.
+- [`docs/KAGGLE.md`](docs/KAGGLE.md) — runbook for the 2× T4 notebooks.
+- [`docs/INTERVIEW_GUIDE.md`](docs/INTERVIEW_GUIDE.md) — screening-question mapping, 2-minute pitch, likely follow-up questions with answers, live demo script.
+- [`docs/RESUME.md`](docs/RESUME.md) — resume bullets and LinkedIn blurb, split into measured vs pending.
+
+## Honest limitations
+
+- **No multi-GPU NCCL run exists yet in the repo.** The laptop cannot produce one. Everything multi-rank locally uses `gloo` on CPU; TP/PP/FSDP2/DDP correctness is proven there and by tests, and the 2× T4 notebooks are ready but **pending your run**.
+- **Megatron-Core script is unexecuted on Windows** (Triton import fails, NCCL absent). Its API usage was checked against the extracted `megatron-core==0.21.0` source, and the notebook prints tracebacks defensively if anything drifted.
+- **3D parallelism (TP×PP×DP = 2×2×2) was only run as an 8-process CPU smoke test** (loss decreases, all stages/ranks participate). No throughput claims are made for it.
+- **CPU DDP "super-linear" scaling** is a thread-inefficiency artefact at world=1 on a tiny model, not a general result.
+- **GPU benchmark power-state volatility** on this laptop (vendor-controlled 60 W ↔ 25 W flips) means absolute GPU numbers should be read with the power state in mind; memory figures are deterministic.
+- **Dockerfile and GitHub Actions workflow are unverified** — Docker daemon is not running on the dev laptop and there is no remote GitHub repo yet.
+- **FSDP2 is supported only with `tp_size == 1` and `pp_size == 1`** (combining FSDP2 with TP/PP is explicitly rejected or unsupported); with `pp_size > 1` data parallelism uses manual gradient all-reduce rather than DDP; pipeline parallelism requires untied embeddings; TP requires `n_kv_heads % tp_size == 0` (no KV-head replication); there is no sequence parallelism, no FP8, no Transformer Engine kernels, no FlashAttention integration (attention uses `scaled_dot_product_attention`).
+- **SFT split:** Dolly-15k has no test split, so the trainer holds out a random 100-example split from the first 3,100 training rows (seed 42) and the reported eval score covers 32 of them (8 batches × 4). It is a held-out sanity signal, not a benchmark.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Author: Aditya Kumar Choudhary.
