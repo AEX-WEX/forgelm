@@ -22,14 +22,22 @@ Notes on fairness:
   in ``loss_func`` exactly like ``pretrain_gpt.py`` does.
 * fp16 uses static loss scaling (multiply the loss by 256 before backward, divide
   gradients by 256 before clipping), mirroring ``forgelm``'s pipeline fp16 path.
-* The optimizer is plain ``torch.optim.AdamW`` on the model parameters for both
-  stacks (Megatron's fused ``DistributedOptimizer`` is not used).
+* The optimizer is plain ``torch.optim.AdamW`` for both stacks (Megatron's fused
+  ``DistributedOptimizer`` is not used). For fp16/bf16 it updates fp32 **master weights**
+  that are copied back to the low-precision model parameters after every step -- the role
+  of Megatron's ``Float16OptimizerWithFloat16Params``. Running AdamW directly on fp16
+  parameters is numerically broken: ``eps=1e-8`` and ``(1-beta2)*g^2`` underflow in fp16,
+  so the first step produces NaNs.
+* ``GPTModel`` gets ``pre_process``/``post_process`` from ``parallel_state`` (as
+  ``pretrain_gpt.py`` does). Without that, every pipeline stage embeds tokens and computes
+  logits, the p2p activation shapes do not match, and ``pp2`` hangs.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import sys
@@ -216,31 +224,48 @@ def main() -> None:
             pipeline_model_parallel_size=args.pp,
         )
         layer_spec = get_gpt_layer_local_spec()
+        is_first_stage = parallel_state.is_pipeline_first_stage()
+        is_last_stage = parallel_state.is_pipeline_last_stage()
         model = GPTModel(
             config=config,
             transformer_layer_spec=layer_spec,
             vocab_size=args.vocab,
             max_sequence_length=args.seq_len,
+            pre_process=is_first_stage,
+            post_process=is_last_stage,
             position_embedding_type="rope",
             rotary_base=10000,
             rotary_percent=1.0,
             share_embeddings_and_output_weights=False,
-            parallel_output=False,
+            # Keep logits vocab-sharded under TP: Megatron's vocab-parallel cross entropy
+            # expects the sharded layout (gathering them first double-counts the softmax
+            # denominator). This matches pretrain_gpt.py.
+            parallel_output=True,
         ).to(device)
 
         dp_rank = 0
         if dp_size > 1:
             dp_rank = parallel_state.get_data_parallel_rank()
-            model = DDP(
-                model, device_ids=[local_rank], output_device=local_rank, gradient_as_bucket_view=True
-            )
+            model = DDP(model, device_ids=[local_rank], output_device=local_rank)
 
+        model_params = list(model.parameters())
+        use_master_weights = param_dtype != torch.float32
+        if use_master_weights:
+            # fp16/bf16 AdamW on raw low-precision parameters underflows to NaN; keep fp32
+            # master copies (the role of Megatron's Float16OptimizerWithFloat16Params) and
+            # copy them back to the low-precision model parameters after each step.
+            optimizer_params = [
+                torch.nn.Parameter(p.detach().float().clone(), requires_grad=True) for p in model_params
+            ]
+            master_params: list[torch.nn.Parameter] | None = optimizer_params
+        else:
+            optimizer_params = model_params
+            master_params = None
         optimizer = torch.optim.AdamW(
-            model.parameters(), lr=args.lr, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1
+            optimizer_params, lr=args.lr, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1
         )
         forward_backward_func = get_forward_backward_func()
         num_microbatches = args.global_batch_size // (args.micro_batch_size * dp_size)
-        is_last_stage = parallel_state.is_pipeline_last_stage()
         # Global rank of the loss owner: last pipeline stage, tensor-parallel rank 0.
         # (Rank order in initialize_model_parallel is tp fastest, pp slowest; when pp == 1
         # every DP replica owns its own loss, so rank 0 is a valid source for the broadcast.)
@@ -264,6 +289,8 @@ def main() -> None:
 
         def run_step(step: int) -> float:
             optimizer.zero_grad(set_to_none=True)
+            for p in model_params:
+                p.grad = None
             data_iterator = StepIterator(
                 step=step,
                 num_microbatches=num_microbatches,
@@ -285,11 +312,26 @@ def main() -> None:
                 forward_only=False,
             )
             if loss_scale != 1.0:
-                for p in model.parameters():
+                for p in model_params:
                     if p.grad is not None:
                         p.grad.div_(loss_scale)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
+            if master_params is not None:
+                for master, p in zip(master_params, model_params, strict=True):
+                    master.grad = p.grad.detach().float().clone() if p.grad is not None else None
+                torch.nn.utils.clip_grad_norm_(master_params, 1.0)
+                optimizer.step()
+                with torch.no_grad():
+                    for master, p in zip(master_params, model_params, strict=True):
+                        p.copy_(master)
+                optimizer.zero_grad(set_to_none=True)
+                for p in model_params:
+                    p.grad = None
+            else:
+                torch.nn.utils.clip_grad_norm_(model_params, 1.0)
+                optimizer.step()
+                optimizer.zero_grad(set_to_none=True)
+                for p in model_params:
+                    p.grad = None
             # Every stage must call the collective, so compute the loss on the last stage and
             # broadcast it to the other stages (needed for logging on rank 0 when pp > 1).
             loss_tensor = torch.zeros(1, device=device)
@@ -346,6 +388,8 @@ def main() -> None:
                     "tflops_est": round(6.0 * params * tokens_per_step / (median_ms / 1000.0) / 1e12, 3),
                     "peak_mem_gb": round(torch.cuda.max_memory_allocated(device) / 2**30, 3),
                     "params": params,
+                    "master_weights": use_master_weights,
+                    "loss_finite": all(math.isfinite(v) for v in losses),
                     "train_loss_first": round(losses[0], 4) if losses else None,
                     "train_loss_last": round(losses[-1], 4) if losses else None,
                     "precision": args.precision,
