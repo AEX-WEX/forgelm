@@ -13,6 +13,7 @@ Every number on this page was produced by code in this repository and is stored 
 | Python | 3.11.9 |
 | PyTorch | 2.16.0+cu132 (CUDA 13.2; `torch.distributed.is_nccl_available() == False` on Windows) |
 | Other | transformers 5.27.1, peft 0.22.0, datasets 5.2.0, accelerate 1.16.0, fastapi 0.168.4, pytest 9.2.0, ruff 0.17.8, mypy 2.5.0 |
+| Kaggle (§7) | 2× Tesla T4 (14.56 GB, sm_75), PyTorch 2.11.0+cu130, CUDA 13.0, Python 3.13.16 |
 
 ### Reproducing
 
@@ -193,26 +194,42 @@ The unit tests go further than "it runs": `tests/test_distributed.py` asserts nu
 
 ---
 
-## 7. Pending: Kaggle 2× T4 multi-GPU benchmark (NCCL)
+## 7. Kaggle 2× T4 multi-GPU benchmark (NCCL)
 
-**Status: not run yet.** The development laptop cannot run this: one GPU, and `torch.distributed.is_nccl_available() == False` on Windows. The notebooks `notebooks/kaggle/01_2xt4_parallel_benchmark.ipynb` and `02_megatron_core_comparison.ipynb` are ready; runbook in [`KAGGLE.md`](KAGGLE.md).
+The development laptop has one GPU and `torch.distributed.is_nccl_available() == False` on Windows, so multi-GPU runs were executed on Kaggle's free **GPU T4 ×2** session on 2026-12-22. Raw files: `benchmarks/results/kaggle_parallel.{json,md}` (default cases, 40 steps) and `kaggle_parallel_extended.{json,md}` (`pp2_gpipe` plus two oversubscribed cases, 12 steps). Notebook: `notebooks/kaggle/01_2xt4_parallel_benchmark.ipynb`; runbook in [`KAGGLE.md`](KAGGLE.md).
 
-When run, `01` writes `benchmarks/results/kaggle_parallel.json` and `.md` with this table for the 12.9M model (`configs/kaggle/bench_base.yaml`: 4 layers, d_model 512, 8/4 heads, SwiGLU 1408, untied embeddings, vocab 1024, seq 256, micro-batch 4, global batch 16, fp16, 40 steps, first 8 steps dropped):
+**Environment (from the result JSON, generated 2026-12-22T18:01Z):** 2× Tesla T4, 14.56 GB, sm_75; PyTorch 2.11.0+cu130, CUDA 13.0, Python 3.13.16.
 
-| case | ranks | TP | PP | DP | backend | status |
-|---|---:|---:|---:|---:|---|---|
-| `single` | 1 | 1 | 1 | 1 | ddp | pending |
-| `ddp2` | 2 | 1 | 1 | 2 | ddp | pending |
-| `fsdp2` | 2 | 1 | 1 | 2 | fsdp2 | pending |
-| `tp2` | 2 | 2 | 1 | 1 | ddp | pending |
-| `pp2` | 2 | 1 | 2 | 1 | ddp | pending (1F1B) |
-| `pp2_gpipe` | 2 | 1 | 2 | 1 | ddp | pending (extended cell) |
-| `tp2pp2` | 4 | 2 | 2 | 1 | ddp | pending — functional only on 2 GPUs (2 ranks/GPU) |
-| `tp2pp2dp2` | 8 | 2 | 2 | 2 | ddp | pending — functional only on 2 GPUs (4 ranks/GPU) |
+**Model:** `configs/kaggle/bench_base.yaml` — 12,849,664 params (4 layers, d_model 512, 8 query / 4 KV heads, SwiGLU 1408, untied embeddings, vocab 1024), seq 256, micro-batch 4, global batch 16 (4,096 tokens/step), fp16, AdamW lr 6e-4. 40 steps per case, first 20% (8 steps) dropped from timing → 32 timed steps; `pp2_gpipe` and the oversubscribed cases used 12 steps (10 timed for `pp2_gpipe`).
 
-Expected qualitative outcomes (to be checked against real numbers, not quoted as results): `ddp2` ~1.6–1.9× over `single` (12.9M params, 25 MB gradient all-reduce per step over PCIe vs ~2.1 GFLOP/step of compute); `fsdp2` slightly below `ddp2` in throughput with lower memory; `tp2` adding two all-reduces per layer on a latency-bound small model; `pp2` paying a ~20% ideal bubble with 4 microbatches across 2 stages.
+| case | ranks | TP | PP | DP | backend | schedule | status | step ms median (min–max) | tokens/s | vs single | TFLOP/s (est.) | peak GB | loss first → last |
+|---|---:|---:|---:|---:|---|---|---|---:|---:|---:|---:|---:|---|
+| `single` | 1 | 1 | 1 | 1 | ddp | — | ok | 63.58 (59.47–77.11) | 64,425 | 1.00× | 5.37 | 0.349 | 6.9478 → 5.4122 |
+| `ddp2` | 2 | 1 | 1 | 2 | ddp | — | ok | 45.75 (44.94–53.11) | 89,524 | 1.39× | 7.47 | 0.397 | 6.947 → 5.4066 |
+| `fsdp2` | 2 | 1 | 1 | 2 | fsdp2 | — | ok | 92.59 (87.16–111.87) | 44,238 | 0.69× | 3.69 | 0.246 | 6.947 → 5.4085 |
+| `tp2` | 2 | 2 | 1 | 1 | ddp | — | ok | 109.23 (106.24–142.78) | 37,499 | 0.58× | 3.13 | 0.212 | 6.9447 → 5.4519 |
+| `pp2` | 2 | 1 | 2 | 1 | ddp | 1F1B | ok | 38.85 (36.54–63.33) | 105,418 | 1.64× | 8.79 | 0.223 | 6.9452 → 5.3292 |
+| `pp2_gpipe` | 2 | 1 | 2 | 1 | ddp | GPipe | ok (12 steps) | 40.02 (37.99–44.96) | 102,358 | 1.59× | 8.54 | 0.284 | 6.9452 → 5.8533 |
+| `tp2pp2` | 4 | 2 | 2 | 1 | ddp | 1F1B | **failed (exit 1)** | — | — | — | — | — | — |
+| `tp2pp2dp2` | 8 | 2 | 2 | 2 | ddp | 1F1B | **failed (exit 1)** | — | — | — | — | — | — |
 
-When run, `02` writes `runs/megatron_bench/{single,ddp2,tp2,pp2}.json` for **Megatron-Core 0.21.0** on the same GPT shape (local spec, no Transformer Engine, AdamW, static fp16 loss scaling ×256, gradient clip 1.0) and renders a side-by-side comparison against `benchmarks/results/kaggle_parallel.json`. **No Megatron-Core numbers are pre-filled.**
+Notes:
+
+- `tokens/s = 4,096 / step_ms`; `vs single` normalises to `single` tokens/s; `TFLOP/s` is the trainer's `flops_per_token` estimator (6·N plus the causal-attention term) over the full parameter count, not per rank. `peak GB` is `torch.cuda.max_memory_allocated()` on rank 0 (stage 0 for `pp2`).
+- `ddp2` and `fsdp2` share initialization, so their losses agree closely (5.4066 vs 5.4085); TP/PP re-shard initialization so their trajectories differ slightly. Cross-layout correctness is covered by the gloo parity tests in §6, not by comparing losses here.
+- `pp2` uses 40 steps and `pp2_gpipe` 12 steps, so loss-first/last spans differ; compare the steady-state medians (1F1B 38.85 ms vs GPipe 40.02 ms, ~3% faster) and peak memory (0.223 vs 0.284 GB).
+
+### 7.1 What the numbers show
+
+- **Pipeline parallelism wins at this size: `pp2` 1.64× (1F1B) and `pp2_gpipe` 1.59× (GPipe) over one GPU.** With `P=2` stages and `M=4` microbatches the ideal bubble is `(P−1)/(M+P−1)=20%`, so the ideal speedup is `2×0.8=1.6×`; 1.64× lands on that model. Each stage holds half the layers and the two micro-batch streams overlap; 1F1B beats GPipe by ~3% at lower activation memory.
+- **Data parallel `ddp2` reaches 1.39× (69.5% efficiency)**, well short of 2×. At 12.9M params the fp16 gradient all-reduce is ~26 MB per step over PCIe and the step is only 45.8 ms; the pre-run guess of 1.6–1.9× was optimistic.
+- **FSDP2=2 is slower than DDP (0.69× vs single; 2.0× slower than DDP) but uses 38% less peak memory (0.246 vs 0.397 GB).** Per-block all-gather/reduce-scatter overhead dominates when parameters are this small; the trade is memory for communication, and it only pays when weights don't fit.
+- **TP=2 is 0.58×** — collective-latency bound. Per-layer all-reduces cannot be hidden by 12.9M-param compute even across two T4s in one host; TP is for large hidden dimensions and NVLink-connected ranks, matching the design notes in `PARALLELISM.md`.
+- **Oversubscribed 2D/3D cases did not complete on the 2-GPU node.** `tp2pp2` (4 ranks, 2/GPU) and `tp2pp2dp2` (8 ranks, 4/GPU) exited 1; their status is preserved verbatim in `kaggle_parallel_extended.*` (case logs are in `runs/kaggle_bench/logs/` on Kaggle, not committed). No NCCL throughput or NCCL-functional claim is made for 2D/3D; the 8-process CPU/`gloo` smoke in §6 remains the 3D functional proof. Real 2D/3D throughput needs ≥4 / ≥8 GPUs.
+
+### 7.2 Pending: Megatron-Core 0.21.0 comparison
+
+Not run yet. `notebooks/kaggle/02_megatron_core_comparison.ipynb` installs `megatron-core==0.21.0` and runs `benchmarks/bench_megatron_core.py` for `single`, `ddp2`, `tp2`, `pp2` on the same GPT shape (local spec, no Transformer Engine, AdamW, static fp16 loss scaling ×256, gradient clip 1.0), writing `runs/megatron_bench/<case>.json` and rendering a side-by-side table against `benchmarks/results/kaggle_parallel.json`. **No Megatron-Core numbers are pre-filled.**
 
 ---
 
@@ -227,6 +244,8 @@ When run, `02` writes `runs/megatron_bench/{single,ddp2,tp2,pp2}.json` for **Meg
 | Parameter-efficient fine-tuning + held-out evaluation works | §3 LoRA SFT (2.2619 → 2.0847) |
 | KV cache gives large speedups when the context is long enough | §5.1 medium model (1.50× at batch 1, 2.87× at batch 2), and a documented null result for tiny context |
 | Inference server behaves like an OpenAI-style completions API | 12 server tests in `tests/test_inference_serve.py` |
-| Multi-GPU NCCL throughput and Megatron-Core comparison | **Not yet** — pending Kaggle run (§7) |
+| Multi-GPU NCCL training and parallelism layouts on 2× T4 | §7 (`ddp2` 1.39×, `pp2` 1.64×, `pp2_gpipe` 1.59×, `fsdp2` 0.69× at −38% peak memory, `tp2` 0.58×); raw files `benchmarks/results/kaggle_parallel*` |
+| 2D/3D TP×PP×DP throughput on NCCL GPUs | **Not yet** — oversubscribed 4/8-rank cases exited 1 on the 2-GPU Kaggle node (§7.1); 3D is proven functionally on 8 CPU/`gloo` processes (§6) |
+| Megatron-Core 0.21.0 comparison | **Not yet** — notebook 02 pending (§7.2) |
 | Docker image builds/runs | **Not verified** — Docker daemon unavailable on the dev laptop |
-| CI workflow passes on GitHub-hosted runners | **Not verified** — not pushed yet; the same commands pass locally |
+| CI workflow passes on GitHub-hosted runners | **Verified** — GitHub Actions `ci` run 1 on commit `eb00ba8`, conclusion: success |

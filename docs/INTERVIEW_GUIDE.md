@@ -2,7 +2,7 @@
 
 How to talk about this project for a **Senior LLM Engineer** screen that asks for: PyTorch transformer training, Megatron-LM / Megatron-Core, distributed multi-GPU training, fine-tuning, evaluation and serving.
 
-Rule #1: **never claim a number you cannot point to in `benchmarks/results/` or `runs/`, and never imply the Kaggle multi-GPU runs happened if they are still pending.** Interviewers respect "here is what I measured, here is what my laptop couldn't measure, and here is the notebook that closes the gap" far more than vague scale claims.
+Rule #1: **never claim a number you cannot point to in `benchmarks/results/` or `runs/`, and mark anything not yet measured as pending.** The 2× T4 NCCL results for ForgeLM are measured and committed; the Megatron-Core comparison is still pending (notebook 02). Interviewers respect "here is what I measured, here is what my laptop couldn't measure, and here is the notebook that closes the gap" far more than vague scale claims.
 
 ---
 
@@ -12,7 +12,7 @@ Rule #1: **never claim a number you cannot point to in `benchmarks/results/` or 
 |---|---|---|
 | Trained/fine-tuned transformers with PyTorch | From-scratch GPT trainer (`models/`, `training/trainer.py`) + explicit LoRA SFT loop (`sft/train_sft.py`) | 11M GPT trained 6,000 steps on TinyStories, best val loss 1.8421 in 451 s; SmolLM2-135M LoRA on Dolly-15k, held-out loss 2.2619 → 2.0847 |
 | Megatron-LM / Megatron-Core hands-on | Megatron-style TP layers, pipeline schedules, rank layout, consolidated checkpointing in `parallel/`; reference bench `benchmarks/bench_megatron_core.py` + notebook 02 | Walk through `ColumnParallelLinear`/`RowParallelLinear`/`VocabParallelEmbedding`, `GPipeSchedule`/`OneForwardOneBackwardSchedule`, and how ForgeLM maps to Megatron-Core APIs (`initialize_model_parallel`, `get_gpt_layer_local_spec`, `GPTModel`, `get_forward_backward_func`, `model_parallel_cuda_manual_seed`) |
-| Distributed multi-GPU training | DDP, FSDP2 `fully_shard`, TP, PP, GPipe/1F1B, 3D composition, manual pipeline-DP | Local CPU/gloo tests with numeric parity (TP=2, PP=2 both schedules, DDP=2 vs FSDP2=2), `torchrun` CPU scaling world 1/2/4, 8-process TP2×PP2×DP2 smoke; Kaggle 2×T4 notebook for NCCL runs (state status honestly) |
+| Distributed multi-GPU training | DDP, FSDP2 `fully_shard`, TP, PP, GPipe/1F1B, 3D composition, manual pipeline-DP | **Kaggle 2× T4 over NCCL** (`benchmarks/results/kaggle_parallel*`): `ddp2` 1.39×, `pp2` 1F1B 1.64×, `pp2_gpipe` 1.59×, `fsdp2` 0.69× at −38% peak memory, `tp2` 0.58×; local CPU/gloo tests with numeric parity (TP=2, PP=2 both schedules, DDP=2 vs FSDP2=2), `torchrun` CPU scaling world 1/2/4, 8-process TP2×PP2×DP2 smoke |
 | Fine-tuning | LoRA SFT with response-only loss, cosine LR, best-adapter selection, merged export, held-out eval script | `runs/sft_smollm2_lora/` + `benchmarks/results/sft_eval.md` |
 | Evaluation | Held-out CE/perplexity before/after adapter, trainer eval averaged across DP ranks, parity tests | `benchmarks/eval_sft.py`, `evaluate()`, `tests/test_distributed.py` |
 | Serving | FastAPI OpenAI-style `/v1/completions` with SSE streaming, KV-cached generation, metrics, auth | `serve/app.py`, 12 server tests in `tests/test_inference_serve.py` |
@@ -30,7 +30,7 @@ Rule #1: **never claim a number you cannot point to in `benchmarks/results/` or 
 >
 > On the training side, I trained an 11M GPT from scratch on TinyStories on a 4 GB laptop GPU — val loss 1.84, coherent samples — and did LoRA SFT of SmolLM2-135M on Dolly-15k with a held-out eval script: loss 2.26 → 2.08. For inference, I compared KV-cached and uncached decoding and found the cache is neutral for tiny contexts but 1.5× to 2.9× faster for a 79M model at 256+256 tokens.
 >
-> My laptop has one GPU and Windows has no NCCL, so real multi-GPU NCCL throughput and the Megatron-Core comparison are in two ready-to-run Kaggle 2×T4 notebooks. I deliberately haven't quoted any numbers from them until I run them."
+> On Kaggle's free 2× T4 session I ran the same 12.9M GPT over NCCL: DDP=2 reached 1.39× over a single GPU, pipeline parallelism 1.64× with 1F1B — right at the 1.6× ideal once you account for the 20% bubble — and 1.59× with GPipe at higher activation memory. FSDP2 was 0.69× in speed but used 38% less peak memory than DDP, and TP=2 was 0.58× because a 12.9M-parameter model is far too small to hide per-layer all-reduce latency. The oversubscribed 4- and 8-rank 2D/3D cases did not complete on two GPUs, so I don't quote NCCL 2D/3D throughput; 3D is proven functionally by an 8-process CPU/gloo smoke test. The Megatron-Core 0.21.0 comparison notebook is written and still pending a run — I deliberately haven't quoted any numbers from it."
 
 ---
 
@@ -62,7 +62,7 @@ In 1F1B both directions are active at once: stage 0 is sending activation for mi
 The embedding is on stage 0 and the output head is on the last stage; sharing the weight would require synchronising a parameter across different ranks. Megatron also requires untied embeddings with PP.
 
 **Q: GPipe vs 1F1B?**
-GPipe does all M forwards then all M backwards — simple, but peak activation memory is O(M × micro-batch) and the bubble is `(P−1)/(M+P−1)`. 1F1B caps in-flight activations at `P` per stage. For the Kaggle bench with P=2 and M=4 the ideal bubble is 20%, so `pp2` should not be expected to hit 2× — that's a property of short schedules, not a bug.
+GPipe does all M forwards then all M backwards — simple, but peak activation memory is O(M × micro-batch) and the bubble is `(P−1)/(M+P−1)`. 1F1B caps in-flight activations at `P` per stage. For the Kaggle bench with P=2 and M=4 the ideal bubble is 20%, so the ideal speedup is 2 × 0.8 = 1.6×, not 2× — and that's what we measured: 1.64× for 1F1B and 1.59× for GPipe, with GPipe using more peak memory (0.284 vs 0.223 GB).
 
 **Q: Why manual DP all-reduce with PP instead of DDP?**
 DDP relies on `DDP.forward` to trigger the reducer; pipeline stages bypass `forward()` and call `embed/forward_layers/compute_logits` directly, so DDP would never see the backward hooks. I therefore unwrap, broadcast weights from DP rank 0 within each `(pp_rank, tp_rank)` group at start-up, and all-reduce parameter gradients after the pipeline step.
@@ -90,7 +90,10 @@ The global L2 norm is the sum of squared local shard norms. For FSDP2 the gradie
 `tests/test_distributed.py` spawns real processes. TP=2 loads the single-process state dict and compares logits (`atol=1e-5`), loss (`1e-5`) and every parameter gradient (`2e-5`). PP=2 runs both GPipe and 1F1B on the same microbatches and compares loss and all gradients to the single-process reference. Those tests caught real bugs during development (see the 1F1B send-order issue and the loss broadcast fix).
 
 **Q: Did you actually run multi-GPU training?**
-Locally no — one 4 GB RTX 3050 and NCCL is unavailable on Windows. What I ran is: multi-process CPU gloo (DDP, FSDP2, TP, PP, combinations up to 8 ranks, all passing parity tests) and single-GPU training. The Kaggle 2×T4 notebooks run the same code over NCCL; I will only quote those numbers once they've run. (If you're past the run: point to `benchmarks/results/kaggle_parallel.md`.)
+Yes — over **NCCL on Kaggle GPU T4 ×2** (2× Tesla T4, fp16, 12.9M model, 40 steps; raw JSON/MD in `benchmarks/results/kaggle_parallel*.{json,md}`): `single` 63.6 ms / 64.4k tok/s, `ddp2` 45.8 ms / 89.5k (1.39×, 0.397 GB peak), `fsdp2` 92.6 ms / 44.2k (0.69×, 0.246 GB), `tp2` 109.2 ms / 37.5k (0.58×, 0.212 GB), `pp2` 1F1B 38.9 ms / 105.4k (1.64×, 0.223 GB), `pp2_gpipe` 40.0 ms / 102.4k (1.59×, 0.284 GB, 12 steps). On my laptop I can't: one 4 GB RTX 3050 and NCCL is unavailable on Windows, so locally I have multi-process CPU/gloo (DDP, FSDP2, TP, PP, parity tests, 8-rank 3D smoke) plus single-GPU training. The oversubscribed `tp2pp2` (4 ranks) and `tp2pp2dp2` (8 ranks) cases exited 1 on the 2-GPU node; I don't claim NCCL throughput or NCCL-functional results for 2D/3D.
+
+**Q: Why was TP slower than one GPU and PP faster than DDP on 2× T4?**
+The model is only 12.9M params. `tp2` (109 ms vs 63.6 ms single) does two all-reduce rounds per layer with small matrices — pure collective latency that the compute can't hide; that's the standard "TP wants large hidden sizes and NVLink" regime, and peak memory did drop to 0.212 GB. `pp2` (38.9 ms) splits layers across two stages: each stage does half the model and 1F1B overlaps the 4 micro-batches, with the 20% fill/drain bubble predicting 1.6×; measured 1.64×. `ddp2` (45.8 ms, 1.39×) still all-reduces ~26 MB of fp16 gradients per step over PCIe, which is large relative to a 45.8 ms step — I had guessed 1.6–1.9× and the measurement came in lower. `fsdp2` (92.6 ms) is 2.0× slower than DDP at this size because per-block all-gather/reduce-scatter dominates, but peak memory is 0.246 GB vs 0.397 GB (−38%): the memory-for-communication trade only wins when weights don't fit.
 
 **Q: What's the resume-determinism test?**
 It trains for N steps, interrupts, resumes from the saved checkpoint and compares the remaining metrics to an uninterrupted run with the same seed — catching bugs where step counters, LR schedule, RNG state or optimizer state are not restored properly.
@@ -123,7 +126,7 @@ Already: pydantic validation, prompt-length limits returning 400/422, thread-saf
 First measure per-step time and memory at small scale to fit a throughput model; choose TP within a node (NVLink), PP across nodes if needed, FSDP/ZeRO across the rest; DP outermost. Estimate compute budget from `6ND` + attention, pick model size vs tokens (Chinchilla-style), then tensorboard the loss vs tokens and watch grad norms for instability. In ForgeLM terms: I'd add sequence parallelism, interleaved 1F1B (virtual stages) to shrink the bubble, DDP over pipeline replicas instead of manual all-reduce once I fix the DDP-hook issue, and TF32/bf16 defaults.
 
 **Q: What's the weakest part of this project?**
-Performance. It's pure PyTorch eager — no FlashAttention/TE kernels, no async TP overlap, no interleaved PP, full logits materialised, no distributed optimizer outside FSDP2. It's a correctness-first reference implementation. Also multi-GPU NCCL evidence is pending on Kaggle, Docker/CI are unverified locally, and the CPU DDP super-linear result is an artefact of thread oversubscription on a tiny model, not a scaling claim.
+Performance. It's pure PyTorch eager — no FlashAttention/TE kernels, no async TP overlap, no interleaved PP, full logits materialised, no distributed optimizer outside FSDP2. It's a correctness-first reference implementation. Also the NCCL evidence is a single 2× T4 Kaggle session with a 12.9M fp16 model (2D/3D oversubscribed runs didn't complete on 2 GPUs), the Megatron-Core comparison is still pending, the Dockerfile is unbuilt locally (though GitHub Actions CI passes), and the CPU DDP super-linear result is an artefact of thread oversubscription on a tiny model, not a scaling claim.
 
 ---
 
@@ -134,9 +137,9 @@ Performance. It's pure PyTorch eager — no FlashAttention/TE kernels, no async 
    `torchrun --standalone --nproc_per_node=8 -m forgelm.train --config configs/tiny_cpu_ddp.yaml --set parallel.tensor_parallel_size=2 --set parallel.pipeline_parallel_size=2 --set model.tie_embeddings=false --set train.max_steps=3 --set train.output_dir=runs/demo_3d` (takes ~15 s on the laptop; `CUDA_VISIBLE_DEVICES=''` on Windows).
 3. `forgelm-serve --model runs/tiny_gpu/model --device cpu --port 8000` then `curl` `/v1/completions` with `"stream": true` — show the SSE output and `/metrics`.
 4. Open `benchmarks/results/cpu_ddp_scaling.md`, `sft_eval.md`, `gpu_inference_medium.md` and explain the caveats (thread oversubscription, 32-example eval, 25 W power cap).
-5. Show `notebooks/kaggle/01_2xt4_parallel_benchmark.ipynb` and the pending table — explain exactly what will be measured, and what you'd expect and why.
+5. Open `benchmarks/results/kaggle_parallel.md` and walk through the 2× T4 NCCL table: `pp2` 1.64× ≈ the 1.6× ideal for a 20% bubble (and 3% faster than GPipe at lower memory), `ddp2` 1.39×, `fsdp2` 0.69× at 38% less peak memory, `tp2` 0.58× latency-bound; explain why the oversubscribed 2D/3D rows failed on 2 GPUs.
 
-If the Kaggle runs are done, replace step 5 with the measured Kaggle and Megatron-Core tables.
+If notebook 02 has run by then, add the Megatron-Core comparison from `docs/BENCHMARKS.md` §7.2 as step 6; otherwise say plainly that the Megatron-Core comparison notebook is written and pending.
 
 ---
 

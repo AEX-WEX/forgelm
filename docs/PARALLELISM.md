@@ -6,7 +6,7 @@ ForgeLM implements the three Megatron-LM parallelism axes from scratch in pure P
 - **PP** — pipeline parallelism (inter-layer stage sharding, GPipe and 1F1B schedules)
 - **DP** — data parallelism (PyTorch DDP or FSDP2 `fully_shard`, or manual all-reduce when combined with PP)
 
-This document explains the mechanics and the reasoning behind each design choice. Everything here is implemented in `src/forgelm/parallel/` and exercised by `tests/test_distributed.py` (except where explicitly marked as pending multi-GPU runs).
+This document explains the mechanics and the reasoning behind each design choice. Everything here is implemented in `src/forgelm/parallel/` and exercised by `tests/test_distributed.py`, plus the measured 2× T4 NCCL benchmark in `docs/BENCHMARKS.md` §7.
 
 ---
 
@@ -126,7 +126,7 @@ Communication uses `dist.isend`/`irecv` over `pp_group` with a bounded queue of 
 
 In steady state each stage holds at most `P` in-flight activations instead of `M`, which is the whole point of 1F1B when `M >> P`. ForgeLM stores per-microbatch `_ForwardState` in a dict/list and pops them as they are consumed.
 
-**Bubble fraction.** For `P` stages and `M` microbatches with balanced stages, the ideal bubble is `(P-1)/(M+P-1)`. For the Kaggle bench (`pp=2`, global batch 16, micro-batch 4 → `M=4`): `(2-1)/(4+2-1) = 20%` of step time is fill/drain, which is why `pp2` is expected to trail ideal 2× scaling on such a short schedule; GPipe has the same bubble in the ideal model but larger memory and worse overlap in practice.
+**Bubble fraction.** For `P` stages and `M` microbatches with balanced stages, the ideal bubble is `(P-1)/(M+P-1)`. For the Kaggle bench (`pp=2`, global batch 16, micro-batch 4 → `M=4`): `(2-1)/(4+2-1) = 20%` of step time is fill/drain, so the ideal speedup is `2 × 0.8 = 1.6×` rather than 2×; measured on 2× T4: `pp2` 1.64× (1F1B) and `pp2_gpipe` 1.59× (GPipe, 12 steps). GPipe has the same ideal bubble but larger activation memory and less overlap in practice — on 2× T4 it was ~3% slower (40.0 vs 38.9 ms) at higher peak memory (0.284 vs 0.223 GB).
 
 **Config guard.** `pipeline_schedule=gpipe` with `tp_size > 4` is rejected because GPipe keeps all `M` microbatches' activations alive.
 
@@ -181,7 +181,7 @@ All three axes compose in one job:
 - **TP×PP** (e.g. TP=2, PP=2): each stage is TP-sharded, pipeline boundaries exchange full hidden states.
 - **TP×PP×DP (2×2×2, 8 ranks)**: the trainer builds the schedule on each rank, wraps DDP on the 2-rank DP groups (each DP group is one (pp,tp) coordinate), and the pipeline groups are per DP replica.
 
-The 8-rank CPU (`gloo`) smoke in `runs/smoke_3d_tp2_pp2_dp2` ran 3 steps with loss 6.9407 → 6.8595 → 6.8595 … (eval 6.7646) and all ranks completing; it is a correctness/plumbing check, not a throughput measurement (oversubscribed on 14 cores). On Kaggle 2× T4 the same layouts run with 4 and 8 processes oversubscribing 2 GPUs and are reported as **functional-only**; on ≥8 GPUs the same `benchmarks/kaggle_parallel_bench.py` cases measure real 2D/3D throughput.
+The 8-rank CPU (`gloo`) smoke in `runs/smoke_3d_tp2_pp2_dp2` ran 3 steps with loss 6.9407 → 6.8595 → 6.8595 … (eval 6.7646) and all ranks completing; it is a correctness/plumbing check, not a throughput measurement (oversubscribed on 14 cores). On Kaggle 2× T4 the same layouts with 4 and 8 processes oversubscribing 2 GPUs (`tp2pp2`, `tp2pp2dp2`) **exited 1 before training** on 2026-12-22 (NCCL needs one rank per GPU per communicator; recorded as `failed (exit 1)` in `benchmarks/results/kaggle_parallel_extended.*`), so the 8-rank CPU smoke remains the 3D functional proof; on ≥4 / ≥8 GPUs the same `benchmarks/kaggle_parallel_bench.py` cases measure real 2D/3D throughput.
 
 ---
 

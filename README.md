@@ -2,7 +2,7 @@
 
 **A production-grade distributed LLM training stack in pure PyTorch** — Megatron-style tensor, pipeline and data parallelism written from scratch, plus from-scratch pretraining, LoRA fine-tuning, held-out evaluation and an OpenAI-compatible inference server.
 
-ForgeLM is a learning + portfolio project for Senior LLM Engineer roles: every parallelism mechanism is implemented and unit-tested against a single-process reference rather than hidden behind a framework, and then compared against NVIDIA's Megatron-Core on the same GPT shape.
+ForgeLM is a learning + portfolio project for Senior LLM Engineer roles: every parallelism mechanism is implemented and unit-tested against a single-process reference rather than hidden behind a framework, benchmarked over NCCL on 2× T4, and set up for a like-for-like comparison against NVIDIA's Megatron-Core on the same GPT shape (notebook 02, pending).
 
 ```
                       ┌────────────────────────────────────────────────────────────┐
@@ -124,16 +124,32 @@ For the tiny 11M model at prompt 32 + 128 new tokens the cache is neutral (0.90�
 - `pytest`: **47 passed**, 0 warnings (includes multi-process gloo tests for TP/PP/DDP/FSDP2 parity and resume determinism), ~45–90 s on this laptop.
 - `ruff check src tests benchmarks`, `ruff format --check`, `mypy` (27 source files): clean.
 
-## Not yet measured locally — pending on Kaggle 2× T4
+## Kaggle 2× T4 results (NCCL, measured)
 
-The laptop has **one** 4 GB GPU and Windows PyTorch has **no NCCL** (`torch.distributed.is_nccl_available() == False`), so real multi-GPU runs cannot be produced here. Two ready-to-run notebooks close that gap:
+The laptop has **one** 4 GB GPU and Windows PyTorch has **no NCCL** (`torch.distributed.is_nccl_available() == False`), so real multi-GPU runs were executed on Kaggle's free **GPU T4 ×2** session (2026-12-22): 2× Tesla T4 (14.56 GB, sm_75), PyTorch 2.11.0+cu130, CUDA 13.0, Python 3.13.16. Raw files: `benchmarks/results/kaggle_parallel.{json,md}` and `kaggle_parallel_extended.{json,md}`; notebook: `notebooks/kaggle/01_2xt4_parallel_benchmark.ipynb`.
 
-| Notebook | What it measures | Status |
-|---|---|---|
-| `notebooks/kaggle/01_2xt4_parallel_benchmark.ipynb` | Same 12.9M GPT under `single`, `ddp2`, `fsdp2`, `tp2`, `pp2`, `pp2_gpipe` (throughput) and `tp2pp2`, `tp2pp2dp2` (oversubscribed functional checks) over **NCCL** | **Not run yet** — run it and commit `benchmarks/results/kaggle_parallel.json/.md` |
-| `notebooks/kaggle/02_megatron_core_comparison.ipynb` | NVIDIA **Megatron-Core 0.21.0** (`GPTModel`, `get_gpt_layer_local_spec`, `initialize_model_parallel`) on the identical GPT shape: world=1, DDP=2, TP=2, PP=2, compared row-by-row with ForgeLM | **Not run yet** — needs Linux + CUDA + Triton |
+Same 12.9M-param GPT as `configs/kaggle/bench_base.yaml` (4 layers, d_model 512, 8/4 heads, SwiGLU 1408, untied embeddings, vocab 1024, seq 256, micro-batch 4, global batch 16 = 4,096 tokens/step, fp16, AdamW lr 6e-4). Step time is the median over timed steps after dropping the first 20%; speedup is tokens/s relative to `single`; TFLOP/s uses the trainer's per-token estimator (6·N plus the causal-attention term).
 
-No Kaggle numbers are pre-filled anywhere in this repo. See [`docs/KAGGLE.md`](docs/KAGGLE.md) for the exact runbook, and [`benchmarks/bench_megatron_core.py`](benchmarks/bench_megatron_core.py) for the Megatron-Core script (written against the 0.21.0 source, not executed on Windows).
+| case | ranks | TP×PP×DP | step ms | tokens/s | vs single | TFLOP/s (est.) | peak GB | loss first → last |
+|---|---:|---|---:|---:|---:|---:|---:|---|
+| `single` | 1 | 1×1×1 | 63.6 | 64,425 | 1.00× | 5.37 | 0.349 | 6.9478 → 5.4122 |
+| `ddp2` | 2 | 1×1×2 | 45.8 | 89,524 | **1.39×** | 7.47 | 0.397 | 6.947 → 5.4066 |
+| `fsdp2` | 2 | 1×1×2 | 92.6 | 44,238 | 0.69× | 3.69 | 0.246 | 6.947 → 5.4085 |
+| `tp2` | 2 | 2×1×1 | 109.2 | 37,499 | 0.58× | 3.13 | 0.212 | 6.9447 → 5.4519 |
+| `pp2` (1F1B) | 2 | 1×2×1 | 38.9 | 105,418 | **1.64×** | 8.79 | 0.223 | 6.9452 → 5.3292 |
+| `pp2_gpipe` | 2 | 1×2×1 | 40.0 | 102,358 | 1.59× | 8.54 | 0.284 | 6.9452 → 5.8533 |
+
+`pp2_gpipe` ran 12 steps (10 timed, from the extended cell) while the first five rows ran 40 steps (32 timed). The other two extended cases, `tp2pp2` (4 ranks) and `tp2pp2dp2` (8 ranks), **failed with exit 1** on the 2-GPU node and are recorded as such in `kaggle_parallel_extended.*`.
+
+What the numbers show:
+
+- **Pipeline parallelism wins on 2× T4 at this size: 1.64× (1F1B) and 1.59× (GPipe) over one GPU.** Each stage holds half the layers and 1F1B overlaps the two micro-batch streams; with `P=2, M=4` the ideal bubble is `(P−1)/(M+P−1)=20%`, so the ideal speedup is `2×0.8=1.6×` — 1.64× is right on that model. 1F1B is ~3% faster than GPipe (38.9 vs 40.0 ms) with lower peak memory (0.223 vs 0.284 GB).
+- **DDP=2 reaches 1.39× (69.5% efficiency)**, consistent with a ~26 MB fp16 gradient all-reduce per step over PCIe and a 45.8 ms step at this model size. DDP and FSDP2 share initialization and their losses track each other (5.4066 vs 5.4085).
+- **FSDP2=2 is slower than DDP (0.69× vs single) but uses 38% less peak memory (0.246 vs 0.397 GB).** On a 12.9M model the per-block all-gather/reduce-scatter cost dominates; FSDP pays off when parameter memory is the constraint.
+- **TP=2 is 0.58×** — per-layer all-reduce latency on a small model whose compute is far too small to hide it, even on 2 T4s in one host. That is the "TP wants big models and NVLink" effect, measured rather than asserted.
+- **No NCCL throughput is claimed for 2D/3D** (`tp2pp2`, `tp2pp2dp2`): oversubscribed ranks on 2 GPUs did not complete. The functional 3D proof remains the 8-process CPU/`gloo` smoke in §4 above.
+
+**Still pending:** `notebooks/kaggle/02_megatron_core_comparison.ipynb` — NVIDIA **Megatron-Core 0.21.0** (`GPTModel`, `get_gpt_layer_local_spec`, `initialize_model_parallel`) on the identical GPT shape (`single`, `ddp2`, `tp2`, `pp2`), compared row-by-row with the ForgeLM numbers above. No Megatron-Core numbers are in the repo yet; see [`docs/KAGGLE.md`](docs/KAGGLE.md) for the runbook and [`benchmarks/bench_megatron_core.py`](benchmarks/bench_megatron_core.py) for the script (written against the 0.21.0 source, not executed on Windows). GitHub Actions CI passes on GitHub-hosted runners (`ci` run 1, success).
 
 ## Quickstart
 
@@ -217,19 +233,19 @@ forgelm/
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — module-by-module design, data flow, config system, checkpoint formats, trainer, serving.
 - [`docs/PARALLELISM.md`](docs/PARALLELISM.md) — the deep dive: rank layout, TP layer math, GPipe vs 1F1B schedule, manual pipeline-DP, FSDP2 constraints, how the parity tests prove correctness, and how this maps to Megatron-LM / Megatron-Core / DeepSpeed / FSDP.
-- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — methodology, raw tables, caveats, and what is still pending on Kaggle.
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — methodology, raw tables, caveats, and the Kaggle 2× T4 NCCL results.
 - [`docs/KAGGLE.md`](docs/KAGGLE.md) — runbook for the 2× T4 notebooks.
 - [`docs/INTERVIEW_GUIDE.md`](docs/INTERVIEW_GUIDE.md) — screening-question mapping, 2-minute pitch, likely follow-up questions with answers, live demo script.
-- [`docs/RESUME.md`](docs/RESUME.md) — resume bullets and LinkedIn blurb, split into measured vs pending.
+- [`docs/RESUME.md`](docs/RESUME.md) — resume bullets and LinkedIn blurb, split into measured vs pending (Megatron-Core).
 
 ## Honest limitations
 
-- **No multi-GPU NCCL run exists yet in the repo.** The laptop cannot produce one. Everything multi-rank locally uses `gloo` on CPU; TP/PP/FSDP2/DDP correctness is proven there and by tests, and the 2× T4 notebooks are ready but **pending your run**.
-- **Megatron-Core script is unexecuted on Windows** (Triton import fails, NCCL absent). Its API usage was checked against the extracted `megatron-core==0.21.0` source, and the notebook prints tracebacks defensively if anything drifted.
+- **Multi-GPU evidence is one Kaggle 2× T4 session** (2 GPUs, PCIe host, fp16, 12.9M model): measured runs are `single`, `ddp2`, `fsdp2`, `tp2`, `pp2`, `pp2_gpipe`. The oversubscribed 2D/3D cases (`tp2pp2`, `tp2pp2dp2`) did not complete on 2 GPUs; 3D composition is proven functionally by the 8-process CPU/`gloo` smoke, not by NCCL throughput. Nothing was measured on more than 2 GPUs or over NVLink.
+- **Megatron-Core comparison is not yet run** (needs Linux + CUDA + Triton; `notebooks/kaggle/02_megatron_core_comparison.ipynb`). `benchmarks/bench_megatron_core.py` was written against the extracted `megatron-core==0.21.0` source and has not been executed on Windows; the notebook prints tracebacks defensively if anything drifted.
 - **3D parallelism (TP×PP×DP = 2×2×2) was only run as an 8-process CPU smoke test** (loss decreases, all stages/ranks participate). No throughput claims are made for it.
 - **CPU DDP "super-linear" scaling** is a thread-inefficiency artefact at world=1 on a tiny model, not a general result.
 - **GPU benchmark power-state volatility** on this laptop (vendor-controlled 60 W ↔ 25 W flips) means absolute GPU numbers should be read with the power state in mind; memory figures are deterministic.
-- **Dockerfile and GitHub Actions workflow are unverified** — Docker daemon is not running on the dev laptop and there is no remote GitHub repo yet.
+- **Dockerfile is unverified** — Docker daemon is not running on the dev laptop. **GitHub Actions CI passes** on GitHub-hosted runners (`ci` run 1 on commit `eb00ba8`, success).
 - **FSDP2 is supported only with `tp_size == 1` and `pp_size == 1`** (combining FSDP2 with TP/PP is explicitly rejected or unsupported); with `pp_size > 1` data parallelism uses manual gradient all-reduce rather than DDP; pipeline parallelism requires untied embeddings; TP requires `n_kv_heads % tp_size == 0` (no KV-head replication); there is no sequence parallelism, no FP8, no Transformer Engine kernels, no FlashAttention integration (attention uses `scaled_dot_product_attention`).
 - **SFT split:** Dolly-15k has no test split, so the trainer holds out a random 100-example split from the first 3,100 training rows (seed 42) and the reported eval score covers 32 of them (8 batches × 4). It is a held-out sanity signal, not a benchmark.
 

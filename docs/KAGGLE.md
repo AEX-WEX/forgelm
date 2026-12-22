@@ -2,20 +2,13 @@
 
 **Why:** the development laptop has one 4 GB RTX 3050 and Windows PyTorch has no NCCL, so real multi-GPU runs (`ddp2`, `fsdp2`, `tp2`, `pp2`, …) and the Megatron-Core comparison cannot be produced locally. Kaggle's free **GPU T4 ×2** session (2× Tesla T4 15 GB, Linux, CUDA, NCCL) is enough for both notebooks.
 
-**Status:** the notebooks are written and their code cells were syntax-checked, but **they have not been executed yet**. Nothing in the repo quotes Kaggle numbers. After running, copy the output files into the repo and update the "pending" tables in `README.md` / `docs/BENCHMARKS.md`.
+**Status:** notebook 01 was run on Kaggle **GPU T4 ×2** on 2026-12-22 and its outputs are committed in `benchmarks/results/kaggle_parallel*.{json,md}` — see `docs/BENCHMARKS.md` §7. Notebook 02 (Megatron-Core 0.21.0 comparison) has **not been executed yet**; no Megatron-Core numbers are in the repo.
 
 ## 1. Prepare the repository
 
 The setup cell of both notebooks expects the repo either:
 
-**Option A — GitHub clone (recommended).** Push ForgeLM to GitHub first:
-
-```bash
-git init -b main && git add -A && git commit -m "ForgeLM: distributed LLM training stack"
-git remote add origin https://github.com/<your-user>/forgelm.git && git push -u origin main
-```
-
-Then in the notebook either set the `REPO_URL` variable in the setup cell, or add a Kaggle secret named `FORGELM_REPO_URL` (Add-ons → Secrets) and read it in the cell (the cell checks the `FORGELM_REPO_URL` environment variable first).
+**Option A — GitHub clone (recommended).** The public repository is https://github.com/AEX-WEX/forgelm.git and both notebooks now default `REPO_URL` to it, so the setup cell needs no edit. If you fork the repo, edit `REPO_URL` in the setup cell (or add a Kaggle secret named `FORGELM_REPO_URL`, Add-ons → Secrets; the cell checks that environment variable first).
 
 **Option B — zip upload (no GitHub).** Zip the project (without `.venv`, `data`, `runs`) and upload it as a Kaggle Dataset; in the notebook add that dataset, then unzip it into `/kaggle/working/forgelm` before running the setup cell:
 
@@ -94,10 +87,16 @@ Run it in the same session after notebook 01 (it re-runs setup, which also insta
 
 ## 5. After the run — checklist
 
-1. Copy `benchmarks/results/kaggle_parallel.json/.md` (+ extended) and `runs/megatron_bench/*.json` into the repo.
-2. Update the tables in `README.md` § "Not yet measured locally" and `docs/BENCHMARKS.md` §7 — remove the "pending" markers and replace with the measured numbers; keep the `functional_only` labels for `tp2pp2` / `tp2pp2dp2`.
-3. Record the actual Kaggle GPU line from the notebook output (`Tesla T4`, 15 GB, sm_75) and torch/CUDA versions in `docs/BENCHMARKS.md` §7.
-4. Commit: `"Add Kaggle 2x T4 multi-GPU benchmark results"`.
+Notebook 01 (done, 2026-12-22):
+
+1. Done — `benchmarks/results/kaggle_parallel.{json,md}` and `kaggle_parallel_extended.{json,md}` are committed; `README.md` and `docs/BENCHMARKS.md` §7 contain the measured numbers.
+2. Done — Kaggle environment recorded in `docs/BENCHMARKS.md` §0 / §7: 2× Tesla T4 14.56 GB sm_75, PyTorch 2.11.0+cu130, CUDA 13.0, Python 3.13.16.
+
+Notebook 02 (pending):
+
+3. Download `runs/megatron_bench/{single,ddp2,tp2,pp2}.json` and copy them to `benchmarks/results/megatron_core/` (not `runs/`, which is git-ignored).
+4. Update `docs/BENCHMARKS.md` §7.2, the "Still pending" paragraph in `README.md`, `docs/RESUME.md` and `docs/INTERVIEW_GUIDE.md`.
+5. Commit and push: `"Add Kaggle Megatron-Core comparison results"`.
 
 ## 6. Troubleshooting
 
@@ -110,5 +109,5 @@ Run it in the same session after notebook 01 (it re-runs setup, which also insta
 | `tp2` fails on head divisibility | `bench_base.yaml` has 8 Q heads / 4 KV heads, both divisible by 2. For tp=4 use a config with `n_kv_heads % 4 == 0`. |
 | Bench case timeout | `--timeout` default is 1200 s per case; check `runs/kaggle_bench/logs/<case>.log`. |
 | Megatron-Core import error (`triton`, `apex`, …) | Pin is `megatron-core==0.21.0`; import errors usually mean a version mismatch from a pre-installed package. Restart the kernel after install and re-run. The printed traceback is the ground truth for API drift. |
-| OOM on a T4 for `tp2pp2dp2` | These oversubscribed runs use ~4 CUDA contexts per GPU on a 15 GB card with a 12.9M model; if memory is tight, run the extended cell with `--steps 8` or skip the 8-rank case. |
+| `tp2pp2` / `tp2pp2dp2` fail with exit 1 on a 2-GPU session | Observed on 2026-12-22: 4 and 8 ranks oversubscribe 2 T4s (2 and 4 ranks/GPU) and the jobs exit 1 before training — NCCL cannot place multiple ranks on one device in a single communicator. Recorded as `failed (exit 1)` in `kaggle_parallel_extended.*`. For 2D/3D functional proof use the 8-process CPU/`gloo` smoke (`docs/BENCHMARKS.md` §6); for real 2D/3D throughput use a node with ≥4 / ≥8 GPUs. |
 | Session disconnects | Kaggle sessions are ephemeral: save/download `benchmarks/results/*.json` and `runs/megatron_bench/*.json` as soon as they exist. |
