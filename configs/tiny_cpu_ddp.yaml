@@ -1,0 +1,47 @@
+# Small model for multi-process CPU / DDP experiments and tests.
+# 1 proc : torchrun --standalone --nproc_per_node=1 -m forgelm.train --config configs/tiny_cpu_ddp.yaml
+# 2 procs: torchrun --standalone --nproc_per_node=2 -m forgelm.train --config configs/tiny_cpu_ddp.yaml
+# 4 procs: torchrun --standalone --nproc_per_node=4 -m forgelm.train --config configs/tiny_cpu_ddp.yaml
+model:
+  vocab_size: 1024
+  d_model: 192
+  n_layers: 4
+  n_heads: 6
+  n_kv_heads: 2
+  d_ff: 512
+  max_seq_len: 128
+  dropout: 0.0
+  tie_embeddings: true
+
+train:
+  seed: 42
+  max_steps: 10
+  global_batch_size: 16
+  micro_batch_size: 4
+  seq_len: 128
+  lr: 0.0006
+  min_lr: 0.00006
+  warmup_steps: 4
+  weight_decay: 0.1
+  grad_clip: 1.0
+  precision: fp32
+  eval_interval: 10
+  eval_iters: 4
+  log_interval: 2
+  save_interval: 10
+  keep_last_k: 2
+  output_dir: runs/tiny_cpu_ddp
+  resume: false
+  deterministic: false
+
+parallel:
+  tensor_parallel_size: 1
+  pipeline_parallel_size: 1
+  data_parallel_backend: ddp
+
+data:
+  train_bin: data/shakespeare/train.bin
+  val_bin: data/shakespeare/val.bin
+  tokenizer_path: data/shakespeare/tokenizer.json
+  dtype: uint16
+  eos_token_id: 256

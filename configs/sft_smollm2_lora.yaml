@@ -1,0 +1,32 @@
+# LoRA SFT: SmolLM2-135M-Instruct on Dolly-15k (fits a 4 GB RTX 3050 laptop GPU)
+# Run:  forgelm-sft --config configs/sft_smollm2_lora.yaml
+# HF cache defaults to the OS drive; point it elsewhere if space is tight:
+#   $env:HF_HOME = "D:\.cache\huggingface"
+model_name_or_path: HuggingFaceTB/SmolLM2-135M-Instruct
+dataset_name: databricks/databricks-dolly-15k
+dataset_split: train
+output_dir: runs/sft_smollm2_lora
+max_steps: 200
+batch_size: 4
+grad_accum_steps: 4
+max_seq_len: 512
+lr: 0.0002
+min_lr: 0.00002
+weight_decay: 0.01
+warmup_steps: 12
+grad_clip: 1.0
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+prompt_style: chat
+eval_size: 100
+eval_interval: 50
+eval_batches: 8
+max_train_examples: 3000
+seed: 42
+precision: auto
+gradient_checkpointing: false
+merge_adapter: true
+max_new_tokens: 96
+log_interval: 15

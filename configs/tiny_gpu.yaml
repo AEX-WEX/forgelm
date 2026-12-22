@@ -1,0 +1,47 @@
+# ForgeLM tiny GPT on TinyStories (single consumer GPU, e.g. RTX 3050 4 GB)
+# 11.0M parameters (tied embeddings). Train with:  forgelm-train --config configs/tiny_gpu.yaml
+model:
+  vocab_size: 4096
+  d_model: 384
+  n_layers: 6
+  n_heads: 6
+  n_kv_heads: 2
+  d_ff: 1024
+  max_seq_len: 256
+  rope_theta: 10000.0
+  dropout: 0.0
+  tie_embeddings: true
+  init_std: 0.02
+
+train:
+  seed: 42
+  max_steps: 6000
+  global_batch_size: 16
+  micro_batch_size: 16
+  seq_len: 256
+  lr: 0.001
+  min_lr: 0.0001
+  warmup_steps: 100
+  weight_decay: 0.1
+  grad_clip: 1.0
+  precision: bf16
+  eval_interval: 250
+  eval_iters: 20
+  log_interval: 25
+  save_interval: 1000
+  keep_last_k: 2
+  output_dir: runs/tiny_gpu
+  resume: true
+  tensorboard: false
+
+parallel:
+  tensor_parallel_size: 1
+  pipeline_parallel_size: 1
+  data_parallel_backend: ddp
+
+data:
+  train_bin: data/tinystories/train.bin
+  val_bin: data/tinystories/val.bin
+  tokenizer_path: data/tinystories/tokenizer.json
+  dtype: uint16
+  eos_token_id: 256
