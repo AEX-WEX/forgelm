@@ -161,7 +161,7 @@ torchrun --standalone --nproc_per_node=2 -m forgelm.train --config configs/tiny_
   --set parallel.data_parallel_backend=fsdp2
 
 # 5) Generate from the exported model
-forgelm-generate --model-dir runs/tiny_gpu/model --prompt "Once upon a time" --max-new-tokens 120 --temperature 0.8 --top-k 50 --top-p 0.95 --seed 42
+forgelm-generate --model runs/tiny_gpu/model --prompt "Once upon a time" --max-new-tokens 120 --temperature 0.8 --top-k 50 --top-p 0.95 --seed 42
 
 # 6) Serve it (OpenAI-style completions, SSE streaming, /metrics)
 forgelm-serve --model runs/tiny_gpu/model --device cpu --port 8000
