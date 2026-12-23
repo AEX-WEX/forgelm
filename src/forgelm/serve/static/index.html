@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ForgeLM Studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2314161c'/%3E%3Cpath d='M22 48V16h22v8H31v6h11v8H31v10z' fill='%23ff8a3d'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">F</div>
+      <div>
+        <h1>ForgeLM <span>Studio</span></h1>
+        <p class="tagline">Configure · Train · Prompt · Inspect</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Studio sections">
+      <button class="tab is-active" data-tab="playground" role="tab" aria-selected="true" aria-controls="tab-playground">Playground</button>
+      <button class="tab" data-tab="train" role="tab" aria-selected="false" aria-controls="tab-train">Configure &amp; Train</button>
+      <button class="tab" data-tab="benchmarks" role="tab" aria-selected="false" aria-controls="tab-benchmarks">Benchmarks</button>
+    </nav>
+    <div class="env-chip" id="env-chip" title="Active compute device">
+      <span class="dot" id="env-dot"></span>
+      <span id="env-label">connecting…</span>
+    </div>
+  </header>
+
+  <main class="content">
+    <!-- ============================== PLAYGROUND ============================== -->
+    <section class="panel is-active" id="tab-playground" role="tabpanel">
+      <div class="workspace-grid">
+        <aside class="sidebar">
+          <div class="card">
+            <div class="card-head">
+              <h2>Model</h2>
+              <button class="btn btn-ghost btn-sm" id="refresh-models" type="button">Refresh</button>
+            </div>
+            <label class="field">
+              <span>Checkpoint</span>
+              <select id="model-select" aria-label="Checkpoint"></select>
+            </label>
+            <p class="hint" id="no-model-hint" hidden>
+              No exported checkpoints found under <code>runs/*/model</code> or <code>models/*</code>.
+              Train one in <button class="link-btn" data-goto="train" type="button">Configure &amp; Train</button>.
+            </p>
+            <div class="model-meta" id="model-meta"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Generation parameters</h2>
+              <button class="btn btn-ghost btn-sm" id="reset-gen" type="button">Reset</button>
+            </div>
+            <div class="preset-row" role="group" aria-label="Decoding presets">
+              <button class="chip-btn" data-gen-preset="greedy" type="button" title="Always pick the most likely token">Greedy</button>
+              <button class="chip-btn" data-gen-preset="balanced" type="button" title="Common sampling defaults">Balanced</button>
+              <button class="chip-btn" data-gen-preset="creative" type="button" title="More random sampling">Creative</button>
+            </div>
+            <div class="field">
+              <div class="field-label-row">
+                <span>Temperature</span>
+                <output id="temperature-out" for="temperature">0.80</output>
+              </div>
+              <input type="range" id="temperature" min="0" max="2" step="0.05" value="0.8">
+            </div>
+            <div class="form-grid two">
+              <label class="field">
+                <span>Max new tokens</span>
+                <input type="number" id="max-new-tokens" min="1" max="2048" step="1" value="96">
+              </label>
+              <label class="field">
+                <span>Seed <em>(blank = random)</em></span>
+                <input type="number" id="gen-seed" step="1" placeholder="random">
+              </label>
+              <label class="field">
+                <span>Top-k <em>(blank = off)</em></span>
+                <input type="number" id="top-k" min="0" max="10000" step="1" value="40">
+              </label>
+              <label class="field">
+                <span>Top-p <em>(blank = off)</em></span>
+                <input type="number" id="top-p" min="0" max="1" step="0.01" value="0.95">
+              </label>
+            </div>
+            <label class="field">
+              <span>Stop sequences <em>(comma-separated)</em></span>
+              <input type="text" id="stop-sequences" placeholder="e.g. Chapter, The End">
+            </label>
+            <label class="checkbox">
+              <input type="checkbox" id="stream-toggle" checked>
+              <span>Stream tokens as they are generated</span>
+            </label>
+          </div>
+        </aside>
+
+        <div class="main-col">
+          <div class="card prompt-card">
+            <div class="card-head">
+              <h2>Prompt</h2>
+              <span class="muted" id="prompt-count">0 chars</span>
+            </div>
+            <textarea id="prompt" rows="4" spellcheck="false" placeholder="Once upon a time, there was a little girl named Lily who loved to play in the garden."></textarea>
+            <div class="prompt-actions">
+              <button class="btn btn-primary" id="generate-btn" type="button">Generate answer</button>
+              <button class="btn btn-danger" id="stop-gen-btn" type="button" hidden>Stop</button>
+              <span class="muted kbd-hint">Ctrl + Enter to generate</span>
+            </div>
+            <div class="alert alert-error" id="gen-error" hidden></div>
+          </div>
+
+          <div class="card answer-card">
+            <div class="card-head">
+              <h2>Answer</h2>
+              <div class="answer-tools">
+                <span class="badge" id="answer-model-badge" hidden></span>
+                <button class="btn btn-ghost btn-sm" id="copy-answer" type="button" hidden>Copy</button>
+              </div>
+            </div>
+            <div class="answer-body">
+              <p class="answer-placeholder" id="answer-placeholder">Pick a checkpoint, write a prompt, and press <strong>Generate</strong>. The model continues your text token by token.</p>
+              <div class="answer-text" id="answer-text" hidden></div>
+            </div>
+            <div class="answer-meta" id="answer-meta" hidden></div>
+          </div>
+
+          <div class="note">
+            <strong>Honest expectation:</strong> these are small models trained from scratch — next-token predictors, not
+            instruction-tuned chat assistants. Story-style prompts work best with the TinyStories checkpoint. For chat
+            behaviour, use <code>forgelm-sft</code> with a LoRA adapter on a base LLM.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== CONFIGURE & TRAIN ============================== -->
+    <section class="panel" id="tab-train" role="tabpanel" hidden>
+      <div class="workspace-grid train-grid">
+        <div class="form-col">
+          <div class="card">
+            <div class="card-head">
+              <h2>1 · Dataset</h2>
+              <span class="muted" id="dataset-meta"></span>
+            </div>
+            <label class="field">
+              <span>Prepared dataset</span>
+              <select id="dataset-select" aria-label="Dataset"></select>
+            </label>
+            <p class="hint" id="no-dataset-hint" hidden>
+              No prepared dataset found under <code>data/*</code>. Prepare one first:
+              <code>forgelm-prepare --dataset tinystories --out-dir data/tinystories --vocab-size 4096</code>
+            </p>
+            <p class="hint">Architecture presets (parameter count adapts to the dataset vocabulary):</p>
+            <div class="preset-row" role="group" aria-label="Architecture presets">
+              <button class="chip-btn" data-arch="micro" type="button" title="L4 · d128 · H4/2 · ~1.5M params · fast on CPU">Fast micro</button>
+              <button class="chip-btn" data-arch="balanced" type="button" title="L6 · d384 · H6/2 · ~11M params · matches runs/tiny_gpu">Balanced 11M</button>
+              <button class="chip-btn" data-arch="wide" type="button" title="L4 · d256 · H8/2 · ~4M params">Wide</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>2 · Model architecture</h2>
+              <div class="head-tools">
+                <span class="muted" id="est-params"></span>
+                <button class="btn btn-ghost btn-sm" id="copy-active-arch" type="button" title="Copy architecture fields from the loaded checkpoint">From loaded model</button>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>n_layers</span>
+                <input type="number" id="m-n_layers" min="1" max="64" step="1" value="4">
+              </label>
+              <label class="field">
+                <span>d_model</span>
+                <input type="number" id="m-d_model" min="8" max="4096" step="8" value="128">
+              </label>
+              <label class="field">
+                <span>n_heads</span>
+                <input type="number" id="m-n_heads" min="1" max="64" step="1" value="4">
+              </label>
+              <label class="field">
+                <span>n_kv_heads <em>(blank = same)</em></span>
+                <input type="number" id="m-n_kv_heads" min="1" max="64" step="1" value="2">
+              </label>
+              <label class="field">
+                <span>d_ff <em>(blank = auto)</em></span>
+                <input type="number" id="m-d_ff" min="1" step="1" value="512">
+              </label>
+              <label class="field">
+                <span>max_seq_len</span>
+                <input type="number" id="m-max_seq_len" min="8" max="4096" step="8" value="128">
+              </label>
+              <label class="field">
+                <span>dropout</span>
+                <input type="number" id="m-dropout" min="0" max="0.99" step="0.01" value="0">
+              </label>
+              <label class="field">
+                <span>vocab_size <em>(from tokenizer)</em></span>
+                <input type="number" id="m-vocab_size" readonly>
+              </label>
+            </div>
+            <label class="checkbox">
+              <input type="checkbox" id="m-tie_embeddings" checked>
+              <span>Tie input/output embeddings</span>
+            </label>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>3 · Training</h2>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>Job name</span>
+                <input type="text" id="t-name" maxlength="48" value="studio-run">
+              </label>
+              <label class="field">
+                <span>Device</span>
+                <select id="t-device">
+                  <option value="auto">auto (GPU if available)</option>
+                  <option value="cpu">cpu</option>
+                  <option value="cuda">cuda</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>max_steps</span>
+                <input type="number" id="t-max_steps" min="1" step="1" value="30">
+              </label>
+              <label class="field">
+                <span>seq_len</span>
+                <input type="number" id="t-seq_len" min="8" step="8" value="128">
+              </label>
+              <label class="field">
+                <span>global_batch_size</span>
+                <input type="number" id="t-global_batch_size" min="1" step="1" value="8">
+              </label>
+              <label class="field">
+                <span>micro_batch_size</span>
+                <input type="number" id="t-micro_batch_size" min="1" step="1" value="4">
+              </label>
+              <label class="field">
+                <span>lr</span>
+                <input type="number" id="t-lr" min="0" step="0.0001" value="0.001">
+              </label>
+              <label class="field">
+                <span>min_lr</span>
+                <input type="number" id="t-min_lr" min="0" step="0.0001" value="0.0001">
+              </label>
+              <label class="field">
+                <span>warmup_steps</span>
+                <input type="number" id="t-warmup_steps" min="0" step="1" value="5">
+              </label>
+              <label class="field">
+                <span>weight_decay</span>
+                <input type="number" id="t-weight_decay" min="0" step="0.01" value="0.1">
+              </label>
+              <label class="field">
+                <span>grad_clip</span>
+                <input type="number" id="t-grad_clip" min="0" step="0.1" value="1">
+              </label>
+              <label class="field">
+                <span>precision</span>
+                <select id="t-precision">
+                  <option value="auto">auto</option>
+                  <option value="fp32">fp32</option>
+                  <option value="bf16">bf16</option>
+                  <option value="fp16">fp16</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>seed</span>
+                <input type="number" id="t-seed" step="1" value="42">
+              </label>
+              <label class="field">
+                <span>eval_interval</span>
+                <input type="number" id="t-eval_interval" min="1" step="1" value="10">
+              </label>
+              <label class="field">
+                <span>eval_iters</span>
+                <input type="number" id="t-eval_iters" min="1" step="1" value="2">
+              </label>
+              <label class="field">
+                <span>log_interval</span>
+                <input type="number" id="t-log_interval" min="1" step="1" value="2">
+              </label>
+              <label class="field">
+                <span>save_interval</span>
+                <input type="number" id="t-save_interval" min="1" step="1" value="30">
+              </label>
+            </div>
+            <p class="hint" id="train-derived"></p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>4 · Validate &amp; launch</h2>
+            </div>
+            <div class="validation-box" id="validation-box">Checking configuration…</div>
+            <details class="yaml-details">
+              <summary>Full YAML preview (what will be written to <code>config.yaml</code>)</summary>
+              <pre id="yaml-preview"></pre>
+            </details>
+            <div class="prompt-actions">
+              <button class="btn btn-primary" id="train-btn" type="button" disabled>Start training</button>
+              <button class="btn btn-danger" id="stop-train-btn" type="button" hidden>Stop training</button>
+            </div>
+            <div class="alert alert-error" id="train-error" hidden></div>
+          </div>
+        </div>
+
+        <div class="run-col">
+          <div class="card run-card">
+            <div class="card-head">
+              <h2>Training run</h2>
+              <span class="status-pill" id="job-status">idle</span>
+            </div>
+            <div class="empty-run" id="job-empty">
+              No training run yet. Configure the model and press <strong>Start training</strong> — the exported
+              checkpoint is saved to <code>runs/studio/&lt;job&gt;/model</code> and becomes selectable in Playground.
+            </div>
+            <div id="job-live" hidden>
+              <div class="job-title">
+                <strong id="job-name"></strong>
+                <span class="muted" id="job-meta"></span>
+              </div>
+              <div class="progress"><div class="progress-bar" id="job-progress"></div></div>
+              <div class="metric-grid">
+                <div class="metric"><span class="metric-label">Step</span><span class="metric-value" id="job-step">—</span></div>
+                <div class="metric"><span class="metric-label">Train loss</span><span class="metric-value" id="job-loss">—</span></div>
+                <div class="metric"><span class="metric-label">Learning rate</span><span class="metric-value" id="job-lr">—</span></div>
+                <div class="metric"><span class="metric-label">Tokens / sec</span><span class="metric-value" id="job-tps">—</span></div>
+                <div class="metric"><span class="metric-label">Step time</span><span class="metric-value" id="job-step-ms">—</span></div>
+                <div class="metric"><span class="metric-label">Elapsed</span><span class="metric-value" id="job-elapsed">—</span></div>
+              </div>
+              <div class="chart-wrap">
+                <canvas id="loss-chart" aria-label="Training loss chart"></canvas>
+                <span class="chart-label">train loss</span>
+              </div>
+              <div class="log-head"><span>Log tail</span></div>
+              <pre class="log-tail" id="job-log"></pre>
+              <div class="job-result" id="job-result" hidden></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== BENCHMARKS ============================== -->
+    <section class="panel" id="tab-benchmarks" role="tabpanel" hidden>
+      <div class="bench-head">
+        <div>
+          <h2>Measured evidence</h2>
+          <p class="muted">Read from the committed benchmark JSON files in this repository. Only measured numbers are shown.</p>
+        </div>
+        <div class="env-chips" id="bench-env"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>ForgeLM parallelism on 2× Tesla T4</h2>
+          <span class="muted">fp16 · 12.85M params · seq 256 · global batch 16 · 8 warm-up + 32 timed steps</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Case</th>
+                <th>Layout</th>
+                <th>Step (ms)</th>
+                <th>Tokens / s</th>
+                <th>Scaling</th>
+                <th>Peak (GB)</th>
+                <th>Loss first → last</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="bench-forgelm-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>ForgeLM vs Megatron-Core (head-to-head)</h2>
+          <span class="muted">MC/Core 0.21.0 · local spec (eager attention) · same 12.85M shape &amp; batch</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Case</th>
+                <th>ForgeLM (ms)</th>
+                <th>Megatron-Core (ms)</th>
+                <th>MC / ForgeLM</th>
+                <th>Scaling ForgeLM</th>
+                <th>Scaling MC</th>
+                <th>Peak GB ForgeLM / MC</th>
+                <th>Tokens / s ForgeLM / MC</th>
+              </tr>
+            </thead>
+            <tbody id="bench-compare-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="two-col-notes">
+          <div>
+            <h3>Caveats</h3>
+            <ul id="bench-caveats"></ul>
+          </div>
+          <div>
+            <h3>Not measured yet</h3>
+            <ul id="bench-pending"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>ForgeLM Studio · local-first, no external assets</span>
+    <span id="footer-root"></span>
+  </footer>
+</div>
+<script src="/static/app.js" defer></script>
+</body>
+</html>

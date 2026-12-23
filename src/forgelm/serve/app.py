@@ -147,8 +147,10 @@ class InferenceEngine:
             finish_reason = "stop"
         return text, finish_reason
 
-    def stream_text(self, request: CompletionRequest, prompt_tokens: list[int]) -> Iterator[str]:
-        """Yield text deltas for a single completion (SSE helper)."""
+    def stream_text_events(
+        self, request: CompletionRequest, prompt_tokens: list[int]
+    ) -> Iterator[tuple[str, str | None]]:
+        """Yield ``(delta, finish_reason)`` pairs; ``finish_reason`` is set only on the final event."""
 
         self.check_length(prompt_tokens, request.max_new_tokens)
         input_ids = self.torch.tensor([prompt_tokens], dtype=self.torch.long, device=self.device)
@@ -177,12 +179,24 @@ class InferenceEngine:
                         if len(truncated) > len(emitted):
                             delta = truncated[len(emitted) :]
                             emitted = truncated
-                            yield delta
+                            yield delta, "stop"
+                        else:
+                            yield "", "stop"
                         return
                 if len(full_text) > len(emitted):
                     delta = full_text[len(emitted) :]
                     emitted = full_text
-                    yield delta
+                    yield delta, None
+            # stream_generate stops early on EOS without yielding the EOS id.
+            reason = "stop" if len(ids) < request.max_new_tokens else "length"
+            yield "", reason
+
+    def stream_text(self, request: CompletionRequest, prompt_tokens: list[int]) -> Iterator[str]:
+        """Yield text deltas for a single completion (SSE helper)."""
+
+        for delta, _reason in self.stream_text_events(request, prompt_tokens):
+            if delta:
+                yield delta
 
 
 def _apply_stop_strings(text: str, stop: list[str] | None) -> tuple[str, bool]:
@@ -386,15 +400,44 @@ def main(argv: list[str] | None = None) -> None:
 
     import uvicorn
 
-    parser = argparse.ArgumentParser(description="Run the ForgeLM inference server")
-    parser.add_argument("--model", required=True, help="Exported model directory")
+    parser = argparse.ArgumentParser(description="Run the ForgeLM inference server or Studio UI")
+    parser.add_argument("--model", default=None, help="Exported model directory (required unless --studio)")
+    parser.add_argument(
+        "--studio",
+        action="store_true",
+        help="Serve ForgeLM Studio: browser UI to configure/train models and prompt them",
+    )
+    parser.add_argument(
+        "--workspace",
+        default=".",
+        help="Workspace root for --studio (finds runs/, data/, benchmarks/; default: current directory)",
+    )
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--device", default="cpu")
+    parser.add_argument(
+        "--device", default=None, help="auto, cpu or cuda (default: auto for Studio, cpu for API)"
+    )
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--model-name", default=None)
     args = parser.parse_args(argv)
-    app = create_app(args.model, device=args.device, api_key=args.api_key, model_name=args.model_name)
+
+    if args.studio:
+        from forgelm.serve.web import create_studio_app
+
+        app = create_studio_app(
+            args.workspace,
+            device=args.device or "auto",
+            initial_model_id=args.model,
+        )
+    else:
+        if not args.model:
+            parser.error("--model is required unless --studio is used")
+        app = create_app(
+            args.model,
+            device=args.device or "cpu",
+            api_key=args.api_key,
+            model_name=args.model_name,
+        )
     uvicorn.run(app, host=args.host, port=args.port)
 
 

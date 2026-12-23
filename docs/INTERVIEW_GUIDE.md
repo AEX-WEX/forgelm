@@ -15,8 +15,8 @@ Rule #1: **never claim a number you cannot point to in `benchmarks/results/` or 
 | Distributed multi-GPU training | DDP, FSDP2 `fully_shard`, TP, PP, GPipe/1F1B, 3D composition, manual pipeline-DP | **Kaggle 2× T4 over NCCL** (`benchmarks/results/kaggle_parallel*`): `ddp2` 1.39×, `pp2` 1F1B 1.64×, `pp2_gpipe` 1.59×, `fsdp2` 0.69× at −38% peak memory, `tp2` 0.58×; local CPU/gloo tests with numeric parity (TP=2, PP=2 both schedules, DDP=2 vs FSDP2=2), `torchrun` CPU scaling world 1/2/4, 8-process TP2×PP2×DP2 smoke |
 | Fine-tuning | LoRA SFT with response-only loss, cosine LR, best-adapter selection, merged export, held-out eval script | `runs/sft_smollm2_lora/` + `benchmarks/results/sft_eval.md` |
 | Evaluation | Held-out CE/perplexity before/after adapter, trainer eval averaged across DP ranks, parity tests | `benchmarks/eval_sft.py`, `evaluate()`, `tests/test_distributed.py` |
-| Serving | FastAPI OpenAI-style `/v1/completions` with SSE streaming, KV-cached generation, metrics, auth | `serve/app.py`, 12 server tests in `tests/test_inference_serve.py` |
-| Production engineering | pydantic config validation + fingerprints, resumable checkpoints (DCP for FSDP2), structured metrics, ruff/mypy clean, 47 tests, CI, Dockerfile | `pytest -q`, `mypy`, `ruff check`, `docs/ARCHITECTURE.md` |
+| Serving | FastAPI OpenAI-style `/v1/completions` with SSE streaming, KV-cached generation, metrics, auth; plus **ForgeLM Studio** browser UI (`forgelm-serve --studio`) for prompting, config validation, live training and benchmark tables | `serve/app.py`, `serve/web.py`, `serve/studio.py`, `serve/static/`; 12 server tests in `tests/test_inference_serve.py` and 8 Studio tests in `tests/test_studio.py` |
+| Production engineering | pydantic config validation + fingerprints, resumable checkpoints (DCP for FSDP2), structured metrics, ruff/mypy clean, 55 tests, CI, Dockerfile | `pytest -q`, `mypy`, `ruff check`, `docs/ARCHITECTURE.md` |
 
 ---
 
@@ -137,13 +137,14 @@ Performance. It's pure PyTorch eager — no FlashAttention/TE kernels, no async 
 
 ## 4. Live demo script (5–7 minutes)
 
-1. `pytest -q` → 47 passed, mention the multi-process parity tests (`-k distributed -v` if time).
+1. `pytest -q` → 55 passed, mention the multi-process parity tests (`-k distributed -v` if time) and the Studio tests (a real tiny training subprocess).
 2. Show `docs/PARALLELISM.md` rank grid; run the 8-rank CPU smoke live:
    `torchrun --standalone --nproc_per_node=8 -m forgelm.train --config configs/tiny_cpu_ddp.yaml --set parallel.tensor_parallel_size=2 --set parallel.pipeline_parallel_size=2 --set model.tie_embeddings=false --set train.max_steps=3 --set train.output_dir=runs/demo_3d` (takes ~15 s on the laptop; `CUDA_VISIBLE_DEVICES=''` on Windows).
-3. `forgelm-serve --model runs/tiny_gpu/model --device cpu --port 8000` then `curl` `/v1/completions` with `"stream": true` — show the SSE output and `/metrics`.
-4. Open `benchmarks/results/cpu_ddp_scaling.md`, `sft_eval.md`, `gpu_inference_medium.md` and explain the caveats (thread oversubscription, 32-example eval, 25 W power cap).
-5. Open `benchmarks/results/kaggle_parallel.md` and walk through the 2× T4 NCCL table: `pp2` 1.64× ≈ the 1.6× ideal for a 20% bubble (and 3% faster than GPipe at lower memory), `ddp2` 1.39×, `fsdp2` 0.69× at 38% less peak memory, `tp2` 0.58× latency-bound; explain why the oversubscribed 2D/3D rows failed on 2 GPUs.
-6. Open `docs/BENCHMARKS.md` §7.2 (raw files `benchmarks/results/megatron_core/*.json`) and walk through the Megatron-Core 0.21.0 comparison: MC `ddp2` scales 1.60× vs ForgeLM 1.39×, ForgeLM `pp2` scales 1.64× vs MC 1.36×, MC `tp2` 0.87× vs ForgeLM 0.58×, MC peak memory higher everywhere — and lead with the caveat that the local spec uses eager attention vs ForgeLM's SDPA (no TE/fused kernels) and the training data differs, so it is a scaling/memory comparison, not a production-speed verdict.
+3. `forgelm-serve --studio --device auto --port 8000` and open `http://localhost:8000`: prompt the auto-loaded 11M checkpoint in Playground with streaming, then show Configure & Train validating a config (including a deliberate invalid field) and launch/stop a short run; mention that training is single-process subprocess by design and distributed runs use `torchrun`.
+4. `forgelm-serve --model runs/tiny_gpu/model --device cpu --port 8000` then `curl` `/v1/completions` with `"stream": true` — show the SSE output and `/metrics`.
+5. Open `benchmarks/results/cpu_ddp_scaling.md`, `sft_eval.md`, `gpu_inference_medium.md` and explain the caveats (thread oversubscription, 32-example eval, 25 W power cap).
+6. Open `benchmarks/results/kaggle_parallel.md` and walk through the 2× T4 NCCL table: `pp2` 1.64× ≈ the 1.6× ideal for a 20% bubble (and 3% faster than GPipe at lower memory), `ddp2` 1.39×, `fsdp2` 0.69× at 38% less peak memory, `tp2` 0.58× latency-bound; explain why the oversubscribed 2D/3D rows failed on 2 GPUs.
+7. Open `docs/BENCHMARKS.md` §7.2 (raw files `benchmarks/results/megatron_core/*.json`) and walk through the Megatron-Core 0.21.0 comparison: MC `ddp2` scales 1.60× vs ForgeLM 1.39×, ForgeLM `pp2` scales 1.64× vs MC 1.36×, MC `tp2` 0.87× vs ForgeLM 0.58×, MC peak memory higher everywhere — and lead with the caveat that the local spec uses eager attention vs ForgeLM's SDPA (no TE/fused kernels) and the training data differs, so it is a scaling/memory comparison, not a production-speed verdict.
 
 ---
 

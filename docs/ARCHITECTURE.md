@@ -120,6 +120,10 @@ Consolidation uses declared shard specs: column-parallel → gather dim 0, row-p
   - `POST /v1/completions` — OpenAI-style request/response, `stream: true` returns SSE chunks ending with `data: [DONE]`, supports `stop` strings, `seed`, `top_k`, `top_p`, `temperature`; pydantic validation returns 422 on bad input; prompt length is checked against `max_seq_len - max_new_tokens`.
   - `GET /v1/models`, `GET /healthz`, `GET /metrics` (Prometheus text counters: requests, errors, prompt/generated tokens, generation seconds).
   - Optional bearer auth (`--api-key` or `FORGELM_API_KEY`), per-request id and logging middleware.
+- **ForgeLM Studio** (`serve/studio.py`, `serve/web.py`, `serve/static/`) is a local browser UI served by `forgelm-serve --studio --workspace .`:
+  - `StudioService` discovers exported checkpoints (`runs/*/model`, `runs/studio/*/model`, `runs/*/checkpoints/best`, `models/*`) and datasets (`data/*` with token shards), validates the same pydantic `Config` the CLI uses, and owns a background `TrainJobManager` that runs `python -m forgelm.train` as a single-process subprocess (`tp=pp=dp=1`) with output under `runs/studio/<job_id>/`.
+  - `create_studio_app()` serves the static single-page app and `/api/studio/*` endpoints: `state`, `models/load`, `tokenize`, `generate` (JSON or SSE), `validate`, `train`, `train/status`, `train/stop`, `benchmarks`. Benchmark tables are read from the committed `benchmarks/results/*.json` files, so the UI cannot show fabricated numbers.
+  - The Playground streams tokens from `InferenceEngine.stream_text_events()`; Configure & Train shows a live parameter estimate, validation errors/YAML preview, loss chart, metrics and log tail; completed jobs export a checkpoint that can be loaded straight back into the Playground.
 
 ## 9. SFT stack (`sft/train_sft.py`)
 
@@ -135,7 +139,8 @@ Deliberately separate from the from-scratch trainer: real fine-tuning usually st
 
 ## 10. Testing strategy
 
-47 tests, all runnable on a laptop CPU:
+55 tests, all runnable on a laptop CPU:
 
 - **Unit**: config validation and overrides, LR schedule, precision resolution, fingerprint stability, tokenizer round-trip/determinism/special tokens, dataset shapes/shift/errors, index sampling properties (coverage, no duplicates across DP ranks), analytic vs actual parameter count, causal-mask leakage check, KV-cache equivalence with full forward, gradient checkpointing equivalence, tied-embedding sharing, stage layer bounds and global layer-index state-dict keys, inference/serving endpoints (including SSE streaming, stop strings, auth, validation).
+- **Studio (`tests/test_studio.py`)**: static UI assets and state discovery, JSON vs SSE generate parity, stop sequences, model switching and errors, config validation (vocab/heads/seq/batch/parallel), an end-to-end tiny training subprocess that exports a loadable checkpoint, stopping a running job, and benchmark evidence read from committed results.
 - **Multi-process gloo (`tests/test_distributed.py`)**: spawns 2–3 real `torchrun`/subprocess ranks and compares **TP=2**, **PP=2 (1F1B and GPipe)** and **DDP=2 / FSDP2=2** against single-process references (logits, loss, gradients or trained weights), plus a resume-determinism test.

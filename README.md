@@ -40,8 +40,8 @@ ForgeLM is a learning + portfolio project for Senior LLM Engineer roles: every p
 | **Checkpointing** (`training/checkpoint.py`) | Consolidated `model.pt` gathered from TP/PP shards (with per-parameter shard specs), per-rank optimizer shards, resume with model+optimizer+RNG state and config fingerprint validation, DCP for FSDP2, and a standalone inference export (`config.json`, `model.pt`, `tokenizer.json`). |
 | **Data** (`data/`) | Byte-level BPE tokenizer trained from scratch, memory-mapped `uint16`/`uint32` token shards, deterministic sampling and validation indices that are disjoint across DP ranks. |
 | **SFT** (`sft/train_sft.py`) | Explicit LoRA fine-tuning loop (transformers + peft): response-only loss masking, gradient accumulation, cosine LR with warm-up, bf16/fp16/fp32 auto precision, best-adapter selection on a held-out split, before/after generations, adapter + merged fp32 export. |
-| **Inference & serving** (`inference/`, `serve/`) | KV-cached sampling (temperature, top-k, top-p, seed), SSE streaming, FastAPI server with `/v1/completions`, `/v1/models`, `/healthz`, Prometheus-style `/metrics`, optional bearer auth and request validation. |
-| **Engineering** | 47 tests (config, tokenizer, model, resume, inference/server, and **multi-process gloo tests** for TP, PP, DDP and FSDP2 parity), `ruff`, `mypy` clean, pre-commit, CI workflow, Dockerfile. |
+| **Inference & serving** (`inference/`, `serve/`) | KV-cached sampling (temperature, top-k, top-p, seed), SSE streaming, FastAPI server with `/v1/completions`, `/v1/models`, `/healthz`, Prometheus-style `/metrics`, optional bearer auth and request validation, plus **ForgeLM Studio** — a local browser UI (`forgelm-serve --studio`) for checkpoint selection, streaming prompts, config validation, live training and benchmark inspection. |
+| **Engineering** | 55 tests (config, tokenizer, model, resume, inference/server, Studio UI, and **multi-process gloo tests** for TP, PP, DDP and FSDP2 parity), `ruff`, `mypy` clean, pre-commit, CI workflow, Dockerfile. |
 
 ## Measured results (local machine)
 
@@ -121,8 +121,8 @@ For the tiny 11M model at prompt 32 + 128 new tokens the cache is neutral (0.90�
 
 ### 7. Tests and static checks
 
-- `pytest`: **47 passed**, 0 warnings (includes multi-process gloo tests for TP/PP/DDP/FSDP2 parity and resume determinism), ~45–90 s on this laptop.
-- `ruff check src tests benchmarks`, `ruff format --check`, `mypy` (27 source files): clean.
+- `pytest`: **55 passed** (includes multi-process gloo tests for TP/PP/DDP/FSDP2 parity, resume determinism, and Studio UI API/static/training-subprocess tests), ~45–90 s on this laptop.
+- `ruff check src tests benchmarks`, `ruff format --check`, `mypy` (30 source files): clean.
 
 ## Kaggle 2× T4 results (NCCL, measured)
 
@@ -202,6 +202,11 @@ forgelm-serve --model runs/tiny_gpu/model --device cpu --port 8000
 curl -s localhost:8000/v1/completions -H 'Content-Type: application/json' \
   -d '{"prompt":"Once upon a time","max_new_tokens":64,"temperature":0.8,"top_p":0.95}'
 
+# 6b) Or open ForgeLM Studio in a browser (playground + config/train + benchmarks)
+#     finds checkpoints under runs/, datasets under data/, results under benchmarks/
+forgelm-serve --studio --device auto --port 8000
+#     then open http://localhost:8000
+
 # 7) LoRA fine-tune + held-out eval (needs the sft extra; Linux/CUDA recommended, CPU works)
 forgelm-sft --config configs/sft_smollm2_lora.yaml
 python benchmarks/eval_sft.py --config configs/sft_smollm2_lora.yaml --adapter runs/sft_smollm2_lora/best_adapter
@@ -220,6 +225,18 @@ python benchmarks/bench_cpu_scaling.py --world-sizes 1,2,4 --steps 12
 
 > Windows notes: set `CUDA_VISIBLE_DEVICES=''` for CPU-only `torchrun` jobs; redirect `torchrun` stdout/stderr to files; `$env:USE_HUB_KERNELS='NO'` avoids transformers 5.x downloading Triton/Hub kernels on Windows (the SFT scripts already set it).
 
+## ForgeLM Studio (browser UI)
+
+`forgelm-serve --studio` serves a local single-page app (no build step, no external CDN) over the same validated config, trainer and inference engine:
+
+- **Playground** — pick any exported checkpoint discovered under `runs/*/model`, `runs/studio/*/model` or `models/*` (the one with the lowest recorded val loss is auto-loaded; `--model <dir>` forces a starting checkpoint), tune temperature / top-k / top-p / max new tokens / seed / stop sequences, stream the answer token by token, and inspect finish reason, token counts, latency and tok/s. Prompt token counts respect the loaded model's `max_seq_len`.
+- **Configure & Train** — edit architecture fields (`n_layers`, `d_model`, `n_heads`, `n_kv_heads`, `d_ff`, `max_seq_len`, dropout, tied embeddings) and training fields (`max_steps`, batch sizes, LR schedule, precision, seed, device), see a live parameter estimate and **live pydantic validation** against the same `Config` used by the CLI plus a full YAML preview, then launch a single-process `forgelm.train` job in the background with live step/loss chart, metrics and log tail. Finished jobs export to `runs/studio/<job>/model` and can be loaded straight into Playground.
+- **Benchmarks** — renders the committed 2× T4 ForgeLM and Megatron-Core comparison JSON (with the caveats and not-yet-measured list).
+
+The UI calls `/api/studio/*` routes (`state`, `models/load`, `tokenize`, `generate`, `validate`, `train`, `train/status`, `train/stop`, `benchmarks`); tests are in `tests/test_studio.py`. Studio training is deliberately **single-process** (`tp=pp=dp=1`) — distributed runs are still launched with `torchrun` as in step 4. `data/` and `runs/` are not committed: on a fresh clone, run `forgelm-prepare` first and either train from the Configure & Train tab or run `forgelm-train` once. The Studio has no auth and is meant for localhost use. Use `--workspace <dir>` if you launch it from outside the repository root.
+
+Try it with the 11M TinyStories checkpoint: choose `tiny_gpu` and prompt `Once upon a time, there was a little girl named Lily who loved to play in the garden.` — the model continues the story. These are from-scratch completion models, not instruction-tuned chat assistants.
+
 ## Repository layout
 
 ```
@@ -233,14 +250,14 @@ forgelm/
 │   │                        data_parallel.py (DDP, FSDP2, grad clip), distributed.py (init/destroy)
 │   ├── training/            trainer.py (loop, eval, resume, export), checkpoint.py, metrics.py
 │   ├── inference/           generate.py (KV-cache sampling, streaming, forgelm-generate)
-│   ├── serve/               app.py (FastAPI server, forgelm-serve)
+│   ├── serve/               app.py (FastAPI API), web.py + studio.py + static/ (ForgeLM Studio UI)
 │   └── sft/                 train_sft.py (explicit LoRA SFT loop, forgelm-sft)
 ├── benchmarks/              bench_gpu.py, bench_cpu_scaling.py, kaggle_parallel_bench.py,
 │   │                        bench_megatron_core.py, eval_sft.py
 │   └── results/             saved JSON + Markdown for every local benchmark
 ├── configs/                 tiny_gpu, tiny_cpu_ddp, bench_inference_medium, sft_smollm2_lora, kaggle/bench_base
 ├── notebooks/kaggle/        01_2xt4_parallel_benchmark.ipynb, 02_megatron_core_comparison.ipynb
-├── tests/                   47 tests incl. multi-process gloo parity tests
+├── tests/                   55 tests incl. multi-process gloo parity and Studio UI tests
 ├── docs/                    ARCHITECTURE, PARALLELISM, BENCHMARKS, KAGGLE, INTERVIEW_GUIDE, RESUME
 ├── Dockerfile, .github/workflows/ci.yml, .pre-commit-config.yaml, LICENSE (MIT)
 ```

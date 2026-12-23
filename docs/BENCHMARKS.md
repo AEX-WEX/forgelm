@@ -18,7 +18,7 @@ Every number on this page was produced by code in this repository and is stored 
 ### Reproducing
 
 ```bash
-pytest -q                                                   # 47 tests incl. multi-process gloo
+pytest -q                                                   # 55 tests incl. multi-process gloo + Studio
 python benchmarks/bench_cpu_scaling.py --world-sizes 1,2,4 --steps 12
 python benchmarks/bench_gpu.py --config configs/tiny_gpu.yaml --warmup 10 --iters 30
 python benchmarks/bench_gpu.py --config configs/bench_inference_medium.yaml --skip-train \
@@ -35,10 +35,10 @@ python benchmarks/eval_sft.py --config configs/sft_smollm2_lora.yaml --adapter r
 
 ```
 $ .venv\Scripts\pytest.exe -q
-47 passed in 88.14s   # most of the time is the multi-process gloo tests
+55 passed, 1 warning in 46.50s
 ```
 
-Included: config validation/overrides/LR/precision/fingerprint (9), distributed parity tests over `gloo` with real subprocess ranks (3), inference + FastAPI server incl. SSE streaming, stop strings, auth, validation (12), model internals incl. KV-cache equivalence and causal-mask leakage check (11), resume determinism and incompatibility rejection (3), tokenizer/dataset/index sampling (9). `ruff check`, `ruff format --check` and `mypy` (27 source files) are clean.
+Included: config validation/overrides/LR/precision/fingerprint (9), distributed parity tests over `gloo` with real subprocess ranks (3), inference + FastAPI server incl. SSE streaming, stop strings, auth, validation (12), model internals incl. KV-cache equivalence and causal-mask leakage check (11), resume determinism and incompatibility rejection (3), tokenizer/dataset/index sampling (9), and ForgeLM Studio UI/API incl. a tiny training subprocess and benchmark evidence (8). The single warning is a pre-existing `float(loss)` on a grad-tracking tensor in `tests/test_model.py`. `ruff check`, `ruff format --check` and `mypy` (30 source files) are clean.
 
 ---
 
