@@ -2,7 +2,7 @@
 
 **Why:** the development laptop has one 4 GB RTX 3050 and Windows PyTorch has no NCCL, so real multi-GPU runs (`ddp2`, `fsdp2`, `tp2`, `pp2`, …) and the Megatron-Core comparison cannot be produced locally. Kaggle's free **GPU T4 ×2** session (2× Tesla T4 15 GB, Linux, CUDA, NCCL) is enough for both notebooks.
 
-**Status:** notebook 01 was run on Kaggle **GPU T4 ×2** on 2026-12-22 and its outputs are committed in `benchmarks/results/kaggle_parallel*.{json,md}` — see `docs/BENCHMARKS.md` §7. Notebook 02 (Megatron-Core 0.21.0 comparison) has **not been executed yet**; no Megatron-Core numbers are in the repo.
+**Status:** both notebooks were run on Kaggle **GPU T4 ×2** on 2026-12-22. Notebook 01 outputs are committed in `benchmarks/results/kaggle_parallel*.{json,md}` (see `docs/BENCHMARKS.md` §7). Notebook 02 ran all four Megatron-Core 0.21.0 cases successfully (`status: ok`, fp32 master weights, finite losses) and its JSONs are committed in `benchmarks/results/megatron_core/{single,ddp2,tp2,pp2}.json` (see `docs/BENCHMARKS.md` §7.2 for the comparison table and caveats).
 
 ## 1. Prepare the repository
 
@@ -25,7 +25,7 @@ The setup cell then skips `git clone` because `/kaggle/working/forgelm` already 
 - **Persistence:** Files only (optional)
 - **Session time:** the default 12 h is far more than needed (expect ~10–20 min total for both notebooks).
 
-Notebook 02 additionally installs `megatron-core==0.21.0` from PyPI (Linux wheels; it pulls Triton for fused kernels). The script deliberately uses `get_gpt_layer_local_spec()` — plain PyTorch layers — so the comparison with ForgeLM is like-for-like.
+Notebook 02 additionally installs `megatron-core==0.21.0` from PyPI (Linux wheels; it pulls Triton for fused kernels). The script deliberately uses `get_gpt_layer_local_spec()` — plain PyTorch layers with no Transformer Engine or fused softmax — so the distributed structure is close to ForgeLM's pure-PyTorch layers. The remaining kernel difference (Megatron's local spec uses eager bmm+softmax attention, ForgeLM uses `F.scaled_dot_product_attention`) is documented in `docs/BENCHMARKS.md` §7.2.
 
 ## 3. Notebook 01 — `notebooks/kaggle/01_2xt4_parallel_benchmark.ipynb`
 
@@ -77,7 +77,7 @@ Run it in the same session after notebook 01 (it re-runs setup, which also insta
 | 4 | Renders the side-by-side table against `benchmarks/results/kaggle_parallel.json` (ForgeLM step ms, tokens/s, peak GB vs Megatron-Core) |
 
 `benchmarks/bench_megatron_core.py` details:
-- API usage verified against the extracted `megatron-core==0.21.0` source (it is **not** executed on the Windows laptop): `initialize_model_parallel(tensor_model_parallel_size=, pipeline_model_parallel_size=)`, `get_gpt_layer_local_spec()`, `GPTModel(config, transformer_layer_spec, vocab_size=1024, max_sequence_length=256, pre_process=is_pipeline_first_stage(), post_process=is_pipeline_last_stage(), position_embedding_type='rope', rotary_percent=1.0, rotary_base=10000.0, share_embeddings_and_output_weights=False, parallel_output=True)`, `model_parallel_cuda_manual_seed(seed)`, `get_forward_backward_func()`.
+- API usage verified against the extracted `megatron-core==0.21.0` source and executed on Kaggle 2× T4 (it is **not** executed on the Windows laptop): `initialize_model_parallel(tensor_model_parallel_size=, pipeline_model_parallel_size=)`, `get_gpt_layer_local_spec()`, `GPTModel(config, transformer_layer_spec, vocab_size=1024, max_sequence_length=256, pre_process=is_pipeline_first_stage(), post_process=is_pipeline_last_stage(), position_embedding_type='rope', rotary_percent=1.0, rotary_base=10000.0, share_embeddings_and_output_weights=False, parallel_output=True)`, `model_parallel_cuda_manual_seed(seed)`, `get_forward_backward_func()`.
 - Same GPT shape as ForgeLM's `bench_base.yaml` (4 layers, hidden 512, 8/4 heads, SwiGLU 1408, untied embeddings, vocab 1024, seq 256, micro-batch 4, global batch 16, 40 steps, 8 warm-up dropped, fp16, AdamW lr 6e-4, grad clip 1.0, static loss scaling ×256).
 - fp16 runs keep fp32 master weights for AdamW and copy them back to the fp16 parameters after each step (the role of Megatron's own fp16 optimizer); `parallel_output=True` keeps logits vocab-sharded under TP so Megatron's vocab-parallel cross entropy sees the layout it expects.
 - Same ForgeLM-style analytic parameter count is printed for both.
@@ -85,7 +85,9 @@ Run it in the same session after notebook 01 (it re-runs setup, which also insta
 - For `pp2`, the loss is computed on the last pipeline stage and broadcast to the other stages (source rank `(pp-1)*tp` when `pp > 1`, else 0) so rank 0 logs a real loss.
 - Megatron-Core with DDP: `bench_megatron_core.py` wraps with `DistributedDataParallel` when `tp == 1 and pp == 1 and world_size > 1`. (If the installed Megatron-Core version requires `--use-torch-fsdp2`/distributed optimizer flags or DDP setup differs, the printed traceback tells you exactly where — pin is 0.21.0.)
 
-**Artifacts to download:** `runs/megatron_bench/{single,ddp2,tp2,pp2}.json`, and the rendered comparison table (copy into `docs/BENCHMARKS.md` as a new subsection and into the README table).
+**Artifacts:** `runs/megatron_bench/{single,ddp2,tp2,pp2}.json` (reproduced runs); the measured copies are committed at `benchmarks/results/megatron_core/{single,ddp2,tp2,pp2}.json`. The notebook's comparison cell prefers the committed files in `benchmarks/results/megatron_core/` and falls back to `runs/megatron_bench/`, so re-running shows the latest local results if present.
+
+**Measured outcome (2026-12-22):** all four cases `ok`, `master_weights: true`, `loss_finite: true`. Step ms medians: `single` 92.56, `ddp2` 58.02, `tp2` 106.69, `pp2` 67.98; MC scaling 1.00× / 1.60× / 0.87× / 1.36×; peak GB 0.391 / 0.416 / 0.232 / 0.288. The comparison table and caveats (eager local-spec attention vs ForgeLM SDPA; different training data; different TFLOP/s estimators) are in `docs/BENCHMARKS.md` §7.2.
 
 ## 5. After the run — checklist
 
@@ -94,11 +96,12 @@ Notebook 01 (done, 2026-12-22):
 1. Done — `benchmarks/results/kaggle_parallel.{json,md}` and `kaggle_parallel_extended.{json,md}` are committed; `README.md` and `docs/BENCHMARKS.md` §7 contain the measured numbers.
 2. Done — Kaggle environment recorded in `docs/BENCHMARKS.md` §0 / §7: 2× Tesla T4 14.56 GB sm_75, PyTorch 2.11.0+cu130, CUDA 13.0, Python 3.13.16.
 
-Notebook 02 (pending):
+Notebook 02 (done, 2026-12-22):
 
-3. Download `runs/megatron_bench/{single,ddp2,tp2,pp2}.json` and copy them to `benchmarks/results/megatron_core/` (not `runs/`, which is git-ignored).
-4. Update `docs/BENCHMARKS.md` §7.2, the "Still pending" paragraph in `README.md`, `docs/RESUME.md` and `docs/INTERVIEW_GUIDE.md`.
-5. Commit and push: `"Add Kaggle Megatron-Core comparison results"`.
+3. Done — `benchmarks/results/megatron_core/{single,ddp2,tp2,pp2}.json` are committed; all four cases `status: ok`, `master_weights: true`, `loss_finite: true`.
+4. Done — `docs/BENCHMARKS.md` §7.2 and §8, `README.md`, `docs/RESUME.md`, `docs/INTERVIEW_GUIDE.md` and notebook 02 contain the measured comparison and caveats.
+5. Done — committed and pushed with the ForgeLM Kaggle comparison results.
+6. Still pending (not doable on 2 GPUs) — 2D/3D NCCL throughput (`tp2pp2`/`tp2pp2dp2` exited 1); 3D functional proof remains the 8-process CPU/`gloo` smoke. Dockerfile build remains unverified locally.
 
 ## 6. Troubleshooting
 

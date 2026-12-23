@@ -2,7 +2,7 @@
 
 **A production-grade distributed LLM training stack in pure PyTorch** — Megatron-style tensor, pipeline and data parallelism written from scratch, plus from-scratch pretraining, LoRA fine-tuning, held-out evaluation and an OpenAI-compatible inference server.
 
-ForgeLM is a learning + portfolio project for Senior LLM Engineer roles: every parallelism mechanism is implemented and unit-tested against a single-process reference rather than hidden behind a framework, benchmarked over NCCL on 2× T4, and set up for a like-for-like comparison against NVIDIA's Megatron-Core on the same GPT shape (notebook 02, pending).
+ForgeLM is a learning + portfolio project for Senior LLM Engineer roles: every parallelism mechanism is implemented and unit-tested against a single-process reference rather than hidden behind a framework, benchmarked over NCCL on 2× T4, and compared on the same GPT shape against NVIDIA's Megatron-Core 0.21.0 (measured; plain-PyTorch local spec, kernel caveat noted below).
 
 ```
                       ┌────────────────────────────────────────────────────────────┐
@@ -149,7 +149,25 @@ What the numbers show:
 - **TP=2 is 0.58×** — per-layer all-reduce latency on a small model whose compute is far too small to hide it, even on 2 T4s in one host. That is the "TP wants big models and NVLink" effect, measured rather than asserted.
 - **No NCCL throughput is claimed for 2D/3D** (`tp2pp2`, `tp2pp2dp2`): oversubscribed ranks on 2 GPUs did not complete. The functional 3D proof remains the 8-process CPU/`gloo` smoke in §4 above.
 
-**Still pending:** `notebooks/kaggle/02_megatron_core_comparison.ipynb` — NVIDIA **Megatron-Core 0.21.0** (`GPTModel`, `get_gpt_layer_local_spec`, `initialize_model_parallel`) on the identical GPT shape (`single`, `ddp2`, `tp2`, `pp2`), compared row-by-row with the ForgeLM numbers above. No Megatron-Core numbers are in the repo yet; see [`docs/KAGGLE.md`](docs/KAGGLE.md) for the runbook and [`benchmarks/bench_megatron_core.py`](benchmarks/bench_megatron_core.py) for the script (written against the 0.21.0 source, not executed on Windows). GitHub Actions CI passes on GitHub-hosted runners (`ci` run 1, success).
+### Megatron-Core 0.21.0 comparison (measured, same 2× T4 session)
+
+`notebooks/kaggle/02_megatron_core_comparison.ipynb` ran NVIDIA **Megatron-Core 0.21.0** (`GPTModel`, `get_gpt_layer_local_spec`, `initialize_model_parallel`) on the same 12.9M GPT shape and 2× T4 environment (`single`, `ddp2`, `tp2`, `pp2`; 40 steps, 32 timed; fp16 with fp32 master weights; static loss scale ×256). Raw files: `benchmarks/results/megatron_core/{single,ddp2,tp2,pp2}.json`; all four are `status: ok`, `master_weights: true`, `loss_finite: true`.
+
+| case | ForgeLM step ms | MC step ms | ForgeLM vs single | MC vs single | ForgeLM peak GB | MC peak GB |
+|---|---:|---:|---:|---:|---:|---:|
+| `single` | 63.58 | 92.56 | 1.00× | 1.00× | 0.349 | 0.391 |
+| `ddp2` | 45.75 | 58.02 | 1.39× | **1.60×** | 0.397 | 0.416 |
+| `tp2` | 109.23 | 106.69 | 0.58× | 0.87× | 0.212 | 0.232 |
+| `pp2` | 38.85 | 67.98 | **1.64×** | 1.36× | 0.223 | 0.288 |
+
+What the comparison shows (read the caveats first):
+
+- **Megatron-Core is slower per step on `single` (1.46×), `ddp2` (1.27×) and `pp2` (1.75×), and slightly faster only on `tp2` (0.98×).** This is not a production-speed verdict: the local spec uses eager bmm+softmax attention, while ForgeLM uses `F.scaled_dot_product_attention`; no Transformer Engine or fused softmax is enabled. Megatron-Core with TE/fused kernels is the production-speed path. Compare the scaling curves and memory.
+- **MC `ddp2` scales better than ForgeLM (1.60× vs 1.39×)**, while **ForgeLM `pp2` scales better than MC `pp2` (1.64× vs 1.36×)**; MC peak memory is higher in every case.
+- **Loss values are not comparable across stacks:** ForgeLM trains on TinyShakespeare (`6.9478 → 5.4122`), MC generates uniform random tokens from vocab 1024 (`6.9869 → 6.9531`, near `ln(1024)=6.931`). TFLOP/s estimators also differ (ForgeLM includes the causal-attention term; MC uses plain `6·N·T`).
+- MC was run for these four cases only (no `fsdp2` or `pp2_gpipe`). Everything here is one 2× T4 session at 12.9M params / fp16; do not generalise.
+
+GitHub Actions CI passes on GitHub-hosted runners (`ci` run 1 on `eb00ba8`, success). Runbook: [`docs/KAGGLE.md`](docs/KAGGLE.md); full tables and caveats: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) §7.2.
 
 ## Quickstart
 
@@ -233,15 +251,15 @@ forgelm/
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — module-by-module design, data flow, config system, checkpoint formats, trainer, serving.
 - [`docs/PARALLELISM.md`](docs/PARALLELISM.md) — the deep dive: rank layout, TP layer math, GPipe vs 1F1B schedule, manual pipeline-DP, FSDP2 constraints, how the parity tests prove correctness, and how this maps to Megatron-LM / Megatron-Core / DeepSpeed / FSDP.
-- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — methodology, raw tables, caveats, and the Kaggle 2× T4 NCCL results.
-- [`docs/KAGGLE.md`](docs/KAGGLE.md) — runbook for the 2× T4 notebooks.
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — methodology, raw tables, caveats, the Kaggle 2× T4 NCCL results and the Megatron-Core 0.21.0 comparison.
+- [`docs/KAGGLE.md`](docs/KAGGLE.md) — runbook and measured status for the 2× T4 notebooks.
 - [`docs/INTERVIEW_GUIDE.md`](docs/INTERVIEW_GUIDE.md) — screening-question mapping, 2-minute pitch, likely follow-up questions with answers, live demo script.
-- [`docs/RESUME.md`](docs/RESUME.md) — resume bullets and LinkedIn blurb, split into measured vs pending (Megatron-Core).
+- [`docs/RESUME.md`](docs/RESUME.md) — resume bullets, LinkedIn blurb and honest framing tips.
 
 ## Honest limitations
 
 - **Multi-GPU evidence is one Kaggle 2× T4 session** (2 GPUs, PCIe host, fp16, 12.9M model): measured runs are `single`, `ddp2`, `fsdp2`, `tp2`, `pp2`, `pp2_gpipe`. The oversubscribed 2D/3D cases (`tp2pp2`, `tp2pp2dp2`) did not complete on 2 GPUs; 3D composition is proven functionally by the 8-process CPU/`gloo` smoke, not by NCCL throughput. Nothing was measured on more than 2 GPUs or over NVLink.
-- **Megatron-Core comparison is not yet run** (needs Linux + CUDA + Triton; `notebooks/kaggle/02_megatron_core_comparison.ipynb`). `benchmarks/bench_megatron_core.py` was written against the extracted `megatron-core==0.21.0` source and has not been executed on Windows; the notebook prints tracebacks defensively if anything drifted.
+- **Megatron-Core comparison is a single plain-PyTorch local-spec run** (`notebooks/kaggle/02_megatron_core_comparison.ipynb`, `megatron-core==0.21.0`, same 2× T4 session, 12.9M model, fp16, 40 steps; no `fsdp2`/`pp2_gpipe` rows). The local spec uses eager bmm+softmax attention vs ForgeLM's SDPA, so per-step speed is not a kernel-for-kernel comparison; both stacks also train on different data (TinyShakespeare vs random tokens), so losses are not comparable. Details in `docs/BENCHMARKS.md` §7.2.
 - **3D parallelism (TP×PP×DP = 2×2×2) was only run as an 8-process CPU smoke test** (loss decreases, all stages/ranks participate). No throughput claims are made for it.
 - **CPU DDP "super-linear" scaling** is a thread-inefficiency artefact at world=1 on a tiny model, not a general result.
 - **GPU benchmark power-state volatility** on this laptop (vendor-controlled 60 W ↔ 25 W flips) means absolute GPU numbers should be read with the power state in mind; memory figures are deterministic.

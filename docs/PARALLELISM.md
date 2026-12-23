@@ -206,7 +206,7 @@ The 8-rank CPU (`gloo`) smoke in `runs/smoke_3d_tp2_pp2_dp2` ran 3 steps with lo
 | Distributed optimizer | ZeRO-1-style sharded optimizer states across DP | DDP: full optimizer per rank; FSDP2: sharded via DCP | partial |
 | FP8 / mixed precision | fp8, bf16, fp16 with Transformer Engine | fp32, bf16, fp16 autocast | no fp8 |
 
-So ForgeLM is a faithful re-implementation of the **mechanics** (what gets sharded, which collectives happen where, how losses/gradients are combined) and deliberately not a performance competitor to Megatron-Core. `benchmarks/bench_megatron_core.py` makes the comparison concrete on the same 12.9M GPT shape with Megatron's local spec (no Transformer Engine), AdamW and static fp16 scaling — see `notebooks/kaggle/02_megatron_core_comparison.ipynb`.
+So ForgeLM is a faithful re-implementation of the **mechanics** (what gets sharded, which collectives happen where, how losses/gradients are combined) and deliberately not a performance competitor to Megatron-Core. `benchmarks/bench_megatron_core.py` makes the comparison concrete on the same 12.9M GPT shape with Megatron's local spec (no Transformer Engine), AdamW and static fp16 scaling — measured results are in `benchmarks/results/megatron_core/*.json` and `docs/BENCHMARKS.md` §7.2 (see `notebooks/kaggle/02_megatron_core_comparison.ipynb`).
 
 ---
 

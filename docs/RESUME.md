@@ -1,6 +1,6 @@
 # Resume, LinkedIn and portfolio copy
 
-Copy only the bullets whose numbers are in the repo. The ForgeLM 2× T4 NCCL numbers were measured on Kaggle on 2026-12-22 and can be quoted; the Megatron-Core comparison stays in the pending section until notebook 02 has run and its JSON is committed.
+Copy only the bullets whose numbers are in the repo. Both the ForgeLM 2× T4 NCCL numbers and the Megatron-Core 0.21.0 comparison were measured on Kaggle on 2026-12-22 and are committed in `benchmarks/results/` (`kaggle_parallel*.{json,md}`, `megatron_core/*.json`). Keep the caveats from the "Honest framing tips" section attached whenever you quote them.
 
 ## Project entry (resume)
 
@@ -12,22 +12,21 @@ Copy only the bullets whose numbers are in the repo. The ForgeLM 2× T4 NCCL num
 - Implemented a resumable trainer (config fingerprints, model/optimizer/RNG restore proven deterministic by test), consolidated TP/PP checkpoint resharding across layouts, and an OpenAI-style FastAPI server (`/v1/completions` with SSE streaming, `/metrics`, bearer auth, validation) backed by KV-cached decoding.
 - Benchmarked: real `torchrun` DDP on 1/2/4 CPU processes with fixed global batch (1.31× / 5.01× vs 1 process; 65.5% / 125.1% efficiency, with thread-oversubscription analysis); single-GPU sweep across fp32/bf16/fp16 × batch 1–64 (bf16 batch 64: 76.9k tokens/s, 5.08 TFLOP/s est., 2.67 GB); KV-cache on/off showing 1.50×–2.87× speedup for a 79M model at 256+256 tokens and a documented null result for tiny contexts.
 - Ran the same 12.9M GPT over **NCCL on 2× Tesla T4 (Kaggle, fp16, 40 steps)**: `pp2` 1F1B **1.64×** (105.4k tokens/s, 0.22 GB peak) and `pp2_gpipe` 1.59× (102.4k tokens/s) versus one GPU — matching the 1.6× ideal for a 20% pipeline bubble, with 1F1B ~3% faster than GPipe at lower peak memory; `ddp2` 1.39× (89.5k tokens/s); `fsdp2` 0.69× but 38% lower peak memory than DDP (0.246 vs 0.397 GB); `tp2` 0.58× (collective-latency bound at this model size). Raw files `benchmarks/results/kaggle_parallel*.{json,md}`.
+- Benchmarked the same shape against **NVIDIA Megatron-Core 0.21.0** (`GPTModel`, `get_gpt_layer_local_spec`, `initialize_model_parallel`, no Transformer Engine) on 2× T4: per-step medians ForgeLM vs Megatron-Core — `single` 63.58 vs 92.56 ms, `ddp2` 45.75 vs 58.02 ms (MC scales 1.60× vs ForgeLM 1.39×), `tp2` 109.23 vs 106.69 ms (ForgeLM 0.58× vs MC 0.87×), `pp2` 38.85 vs 67.98 ms (ForgeLM 1.64× vs MC 1.36×); MC peak memory higher in every case (0.391/0.416/0.232/0.288 vs 0.349/0.397/0.212/0.223 GB). Caveats: MC local spec uses eager bmm+softmax attention vs ForgeLM SDPA, and the stacks train on different data (TinyShakespeare vs random tokens), so raw speed and loss are not pure apples-to-apples. Raw files `benchmarks/results/megatron_core/*.json`.
 
 ## Short version (2–3 bullets, for space-limited resumes)
 
-- **ForgeLM** — Distributed LLM training stack in pure PyTorch: Megatron-style tensor + pipeline (GPipe, 1F1B) + data parallelism (DDP, FSDP2), consolidated/DCP checkpointing, 47 tests incl. multi-process numerical parity, 8-rank 3D smoke; on 2× T4 over NCCL: `ddp2` 1.39×, `pp2` 1.64× (ideal 1.6× for a 20% bubble), `fsdp2` 0.69× at −38% peak memory, `tp2` 0.58×.
+- **ForgeLM** — Distributed LLM training stack in pure PyTorch: Megatron-style tensor + pipeline (GPipe, 1F1B) + data parallelism (DDP, FSDP2), consolidated/DCP checkpointing, 47 tests incl. multi-process numerical parity, 8-rank 3D smoke; on 2× T4 over NCCL: `ddp2` 1.39×, `pp2` 1.64× (ideal 1.6× for a 20% bubble), `fsdp2` 0.69× at −38% peak memory, `tp2` 0.58×; compared against Megatron-Core 0.21.0 (plain-PyTorch local spec) on the same shape, matching or beating it on `pp2` scaling (1.64× vs 1.36×) and per-step time on `single`/`ddp2`/`pp2` while MC leads on `ddp2` scaling (1.60× vs 1.39×) and is faster on `tp2` (106.69 vs 109.23 ms).
 - Trained an 11M GPT from scratch on TinyStories (val loss 1.8421, 24.6M tokens, 451 s on a 4 GB laptop GPU) and LoRA-fine-tuned SmolLM2-135M on Dolly-15k (held-out loss 2.2619 → 2.0847, 3.5% trainable params).
 - Built KV-cached inference + FastAPI OpenAI-style serving with SSE streaming; benchmarked p50/p10–p90 step time, tokens/s and memory across dtypes/batches and measured KV-cache speedups.
 
-## Pending bullet — add ONLY after running notebook 02 (Megatron-Core comparison)
+## Megatron-Core comparison (measured 2026-12-22 — quotable with caveats)
 
-Template (fill with the actual measured numbers; do not invent):
-
-- "Benchmarked ForgeLM against **NVIDIA Megatron-Core 0.21.0** on the identical GPT shape and 2× T4 (local spec, no Transformer Engine): ForgeLM **&lt;X&gt; ms** vs Megatron-Core **&lt;Y&gt; ms** per step for DDP=2 / TP=2 / PP=2."
+- "Benchmarked ForgeLM against **NVIDIA Megatron-Core 0.21.0** on the identical GPT shape and 2× T4 (plain-PyTorch local spec, no Transformer Engine): per-step medians ForgeLM vs Megatron-Core were 63.58 vs 92.56 ms (`single`), 45.75 vs 58.02 ms (`ddp2`), 109.23 vs 106.69 ms (`tp2`) and 38.85 vs 67.98 ms (`pp2`). MC DDP scaled 1.60× vs ForgeLM 1.39×; ForgeLM PP scaled 1.64× vs MC 1.36×; MC peaked higher in memory in every case. The local spec uses eager attention vs ForgeLM's SDPA and the stacks train on different data, so this is a scaling/memory comparison, not a kernel-for-kernel or loss comparison."
 
 ## LinkedIn / portfolio blurb
 
-> I built **ForgeLM**, a distributed LLM training stack in pure PyTorch, to understand Megatron-LM from the inside: tensor-parallel linear layers, GPipe and 1F1B pipeline schedules with explicit backward, DDP/FSDP2 data parallelism, consolidated checkpoint resharding across TP/PP layouts, and an OpenAI-style inference server — all verified against single-process references with multi-process tests. I trained an 11M GPT from scratch and LoRA-fine-tuned SmolLM2-135M on a 4 GB laptop GPU, and I ran the same distributed stack over NCCL on 2× T4 on Kaggle (`pp2` 1.64×, `ddp2` 1.39×, `fsdp2` 0.69× at lower memory, `tp2` 0.58× at 12.9M parameters), being explicit about what each setup can and cannot measure. Code, tests, benchmarks and an interview-style deep dive are in the repo.
+> I built **ForgeLM**, a distributed LLM training stack in pure PyTorch, to understand Megatron-LM from the inside: tensor-parallel linear layers, GPipe and 1F1B pipeline schedules with explicit backward, DDP/FSDP2 data parallelism, consolidated checkpoint resharding across TP/PP layouts, and an OpenAI-style inference server — all verified against single-process references with multi-process tests. I trained an 11M GPT from scratch and LoRA-fine-tuned SmolLM2-135M on a 4 GB laptop GPU, and I ran the same distributed stack over NCCL on 2× T4 on Kaggle (`pp2` 1.64×, `ddp2` 1.39×, `fsdp2` 0.69× at lower memory, `tp2` 0.58× at 12.9M parameters). I also benchmarked it against NVIDIA Megatron-Core 0.21.0 on the same shape (local spec, no Transformer Engine): MC scaled better on DDP (1.60× vs 1.39×), ForgeLM scaled better on PP (1.64× vs 1.36×), and MC peaked higher in memory — with the attention-kernel and training-data caveats stated explicitly. Code, tests, benchmarks and an interview-style deep dive are in the repo.
 
 ## Skills/keywords this project legitimately supports
 
@@ -37,6 +36,7 @@ PyTorch, transformer training from scratch, RMSNorm/RoPE/SwiGLU/GQA, tensor para
 
 - Say "Megatron-style" or "implements the Megatron-LM mechanisms", not "Megatron-LM" — it is an independent re-implementation.
 - Quote the NCCL numbers as one 2× T4 Kaggle session at 12.9M params / fp16 / 40 steps (`pp2_gpipe` 12 steps); do not generalise them to larger models, more GPUs or NVLink. Say that the oversubscribed 2D/3D cases (`tp2pp2`, `tp2pp2dp2`) exited 1 on the 2-GPU node and that 3D is proven functionally on 8 CPU/`gloo` processes, not on NCCL.
+- Quote the Megatron-Core comparison with its caveats: `get_gpt_layer_local_spec()` is plain PyTorch with eager bmm+softmax attention vs ForgeLM's `F.scaled_dot_product_attention`, no Transformer Engine/fused kernels are enabled, and the benchmark data differs (TinyShakespeare vs uniform random tokens, so losses are not comparable). It is a scaling/memory comparison at 12.9M params, not a claim that ForgeLM beats production Megatron-Core, and it covers only `single`/`ddp2`/`tp2`/`pp2` (no `fsdp2`/`pp2_gpipe`).
 - Quote the SFT eval as "32-example held-out sanity check", not a benchmark win.
 - Quote the CPU DDP 5.01× with the one-line explanation (thread oversubscription at world=1 on a 1.8M model), never as a GPU scaling claim.
 - Quote GPU benchmark rows together with the power-state caveat (60 W vs 25 W vendor cap on the laptop).
